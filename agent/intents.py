@@ -3,7 +3,7 @@
 from dataclasses import dataclass, field
 import re
 
-from agent.stages import StageError, clean, find_stage
+from agent.stages import ALIASES, STAGE_IN_TEXT, StageError, clean, find_stage
 
 
 @dataclass
@@ -36,6 +36,8 @@ STOP = re.compile(r"^(停|停止|停下|停下来|暂停|别刷了|不刷了|不
                   r"|停止|停一下|先停|中止|终止|别刷了|不刷了|别跑了|不跑了|别打了|不打了", re.I)
 STATUS = re.compile(r"状态|做完了[吗没]|清完了[吗没]|完成了[吗没]|做了[吗没]|进度|怎么样了|还剩多少理智|剩多少理智|理智还剩|多少理智"
                     r"|跑完了[吗没]|打完了[吗没]|刷完了[吗没]|在跑[吗没]|还在跑|干了[啥什么]|做了[啥什么]|在干[吗嘛啥什么]")
+# “今天日常弄完没”: finished yet? Only at the end of a clause, so “清完没清的” is not a question.
+DONE_YET = re.compile(r"(?:清|弄|搞|做|打|跑|刷|领|收)(?:完|好|了)+(?:没有?|吗|么|嘛|\?)[啊呀]?(?=$|[?!。,\s])")
 HELP_RE = re.compile(r"^(帮助|help|\?|？|你能做什么|你会什么|能做什么|怎么用)[?？!！。]*$", re.I)
 DAILY = re.compile(r"日常|每日|一键清|一键做")
 UNTIL_EMPTY = re.compile(r"用完理智|理智用完|清空理智|理智清空|刷完理智|理智刷完|清理智|刷空|全部理智|所有理智")
@@ -66,6 +68,62 @@ CHANGE = re.compile(r"^(?:换成|改成|换到|改到|换|改)\s*(.+?)[吧呢!�
 # Parts of 清日常 that cannot run on their own, and things the assistant cannot do at all.
 PART_OF_DAILY = re.compile(r"基建|公招|公开招募|信用商店|商店|收菜|线索|无人机|换班")
 UNSUPPORTED = re.compile(r"抽卡|寻访|十连|单抽|氪金|充值|买皮肤")
+
+# A sentence can name a task without asking for it now: “不要清日常”, “明天清日常”, “日常要多久”.
+# doubt() says so, and the session then asks instead of starting.
+STARTING_TOOLS = frozenset(("run_daily", "fight", "award", "rogue", "reclaim"))
+# “别吃药” only limits the task, and “别忘了清日常” does ask for it.
+NOT_A_REFUSAL = re.compile(
+    r"(?:不要|不用|不能|不许|别|不)[吃用喝嗑磕碎砸]*(?:理智|源)?(?:药|石头?)"
+    r"|(?:药|石头?)(?:都|也|就)?(?:不要|别|不)[吃用喝嗑磕碎]*"
+    r"|(?:别|不要)忘了?|(?:别|不要)停")
+GREETING = re.compile(r"(?:早上|上午|中午|下午|晚上)好")
+POLITE = re.compile(r"能不能|可不可以|(?:可以|能)(?=.*(?:帮|给我|替我))|(?:好不好|行不行|好吗|行吗|可以吗)[?!。]*$")
+REFUSAL = re.compile(r"(?:(?<!要)不要|不用|不必|不想|不需要|别|甭|先不|不许|不准|取消)(?:再|去|给我|帮我|自动|现在|今天)*"
+                     r"(?:清|刷|打|做|领|跑|肝|搓|弄|搞|开始|日常|肉鸽|集成战略|生息)|(?<![清刷打做领跑])不(?:清|刷|打|做|领|跑)")
+LATER = re.compile(
+    r"明天|明早|明晚|后天|今晚|待会|等会|等下|等一下|过一会|过会|晚点|晚些|稍后|回头|以后|每天|下周|周末"
+    r"|(?:周|星期|礼拜)[一二三四五六日天]"
+    r"|(?<![-\d])(?:\d{1,2}|十[一二]?|[二两三四五六七八九])\s*点(?:钟|半|整|\d{1,2}分?)?"
+    r"|(?:凌晨|早上|上午|中午|下午|晚上)一点|\d{1,2}:\d{2}"
+    r"|(?:分钟|小时|钟头)(?:之后|以后|后)|(?:等|到).{1,10}再|(?:[了完]|之后|以后)再(?![来次])")
+QUESTION = re.compile(r"[?]$|(?:吗|(?<!什)么|没|没有|呢)[啊呀]?[?!。]*$|为什么|为啥|怎么|多少|几点|是不是|有没有|要不要|该不该|(.)不\1")
+# Words that carry no meaning of their own next to a task. Anything else left over means the
+# sentence says more than the rules understood.
+FILLER = re.compile(
+    r"[换改][成到]?|帮我|帮忙|给我|替我|麻烦你?|谢谢你?|拜托|辛苦|助手|一下子?|现在|马上|立刻|赶紧|赶快|快点?|今天|今日|开始|直接|随便"
+    r"|一会儿?|没?(?:体力|理智)|满|(?:没|缺)钱了?|不够[用了]?|任务|奖励|邮件|全部|关卡|模式|小时|分钟|然后|顺便"
+    r"|[请我你您把将给来去先再就都也还要想用到点些多个下会儿的了吧呗啊呀哦喔嘛呢吗哈啦清做弄搞领取收开刷打肝跑搓挂干两一次把遍轮回局凹个级本里子在]"
+    r"|[\s,，。.!！?？~、:：;；…]")
+
+
+def doubt(text, understood=False):
+    """Why a matched task should not simply start: 'refused', 'later', 'question', 'unsure' or None.
+
+    understood: the model picked the task after reading the whole sentence, so words the rules
+    do not know are no reason to ask.
+    """
+    text = GREETING.sub("", NOT_A_REFUSAL.sub("", clean(text))).strip()
+    if REFUSAL.search(text):
+        return "refused"
+    if LATER.search(text):
+        return "later"
+    asked = POLITE.sub("", text)
+    if asked != text:
+        asked = re.sub(r"[吗么]?[?!。]*$", "", asked)  # “能帮我清日常吗” is a request.
+    if QUESTION.search(asked):
+        return "question"
+    return None if understood or not _leftover(asked) else "unsure"
+
+
+def _leftover(text):
+    for pattern in (STAGE_IN_TEXT, UNTIL_EMPTY, DAILY, AWARD, MEDICINE, STONE, RECLAIM_HOURS, ROGUE_RUNS, TIMES, ROGUE, RECLAIM):
+        text = pattern.sub("", text)
+    for word in sorted((*ALIASES, *ROGUE_THEME_WORDS), key=len, reverse=True):
+        text = text.replace(word, "")
+    for pattern, _ in ROGUE_MODE_WORDS + RECLAIM_MODE_WORDS:
+        text = pattern.sub("", text)
+    return FILLER.sub("", text)
 
 
 def cn_number(text):
@@ -101,6 +159,7 @@ def _count(pattern, text, negation):
 
 def parse(text, recent=None):
     """Return Intent, Reply, or None when no rule matches (then the model may try).
+    Whether a matched task may start at once is up to doubt().
 
     recent: the Intent last started in this chat, for “再来一次”“再刷5次”“换成CE-6”.
     """
@@ -111,7 +170,7 @@ def parse(text, recent=None):
         return Reply(HELP)
     if STOP.search(text):
         return Intent("stop")
-    if STATUS.search(text):
+    if STATUS.search(text) or DONE_YET.search(text):
         return Intent("get_status")
     try:
         follow = _follow_up(text, recent)

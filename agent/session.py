@@ -16,6 +16,7 @@ SHORTER = {
     llm_texts.OFFLINE: "没听懂，也还是连不上 mad.kalts.it。换个说法试试，或者说“帮助”。",
     llm_texts.LIMIT: "今天交给模型的次数用完了，换个常用说法试试。",
 }
+REFUSED = "好，这次先不动。要停下正在跑的任务，说“停”。"
 THINKING = {"type": "thinking"}  # Sent before the (slow) model is asked; the window shows 正在想….
 # Typed answers while a 确定 / 不用了 question is open.
 YES = re.compile(r"^(?:好|好的|好啊|行|可以|确定|确认|嗯|对|是|没问题|ok|yes|y)[!！。.~啊吧的呀]*$", re.I)
@@ -80,7 +81,10 @@ class Session:
             action = build_action(tool, args, self.last() if self.last is not None else None)
         except ToolError as exc:
             return [reply(str(exc))]
-        return self.perform(action)
+        reason = intents.doubt(text, understood=found is None) if tool in intents.STARTING_TOOLS else None
+        if reason == "refused":
+            return [reply(REFUSED)]
+        return self.perform(action, reason)
 
     def missed(self, text):
         """Examples the first time; a short answer for later misses."""
@@ -91,7 +95,7 @@ class Session:
         self.examples_shown = True
         return text
 
-    def perform(self, action):
+    def perform(self, action, doubt=None):
         if action.tool == "get_status":
             if self.status is None:
                 return [reply("暂时查不到状态。")]
@@ -107,10 +111,14 @@ class Session:
             today = (info.get("days") or [{}])[-1]
             if today.get("status") in ("done", "done_partial"):
                 return [reply("今天的日常已经清完了。想多刷图可以说“刷1-7用完理智”。")]
-        if action.needs_confirmation:
+        if action.needs_confirmation or doubt:
             self.pending = guard.new_confirmation(action)
             args = action.args
-            text = guard.confirmation_text(args["stage"], args["times"], args["medicine"], args["stone"])
+            text = "现在开始" + action.summary + "吗？"
+            if action.needs_confirmation:
+                text = guard.confirmation_text(args["stage"], args["times"], args["medicine"], args["stone"])
+            if doubt == "later":
+                text = "我没法等到你说的时候再开始。" + text
             return [{"type": "confirm_request", "id": self.pending.id, "text": text}]
         return self.start(action)
 

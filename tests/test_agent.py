@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from agent import cli, intents, llm
+from agent import cli, intents, llm, session as session_module
 from agent.session import Session
 from agent.stages import StageError, find_stage, normalize_stage
 from agent.tools import Action, ToolError, build_action
@@ -388,6 +388,53 @@ class PhrasingTests(unittest.TestCase):
         self.assertIn("不会做", intents.parse("帮我抽卡").text)
         self.assertEqual(self.tool("清日常顺便公招"), "run_daily")
         self.assertIsNone(intents.parse("今天天气怎么样"))
+
+
+class DoubtTests(unittest.TestCase):
+    """A sentence that refuses, postpones or asks about a task must not start it."""
+
+    def say(self, text, llm=None):
+        return Session(status=idle_status(), llm=llm).handle({"type": "user", "text": text})[0]
+
+    def test_refused(self):
+        for text in ("不要清日常", "日常里不要打肉鸽", "明天不要清日常", "今天不刷1-7"):
+            with self.subTest(text=text):
+                self.assertEqual(self.say(text), {"type": "reply", "text": session_module.REFUSED})
+
+    def test_later_question_or_unknown_words_ask_first(self):
+        for text in ("明天早上八点帮我清日常", "两小时后刷1-7", "等理智满了再刷CE-6", "要不要清日常", "怎么刷1-7",
+                     "日常先放着，我自己来", "1-7一次掉几个固源岩"):
+            with self.subTest(text=text):
+                self.assertEqual(self.say(text)["type"], "confirm_request")
+        self.assertIn("没法等到", self.say("明天清日常")["text"])
+
+    def test_confirmed_doubt_starts_the_task(self):
+        session = Session(status=idle_status())
+        session.handle({"type": "user", "text": "明天清日常"})
+        self.assertEqual(session.handle({"type": "user", "text": "好"})[0]["args"], ["run_daily.py"])
+
+    def test_doubt_keeps_the_spending_question(self):
+        out = self.say("明天吃2瓶药刷1-7")
+        self.assertEqual(out["type"], "confirm_request")
+        self.assertIn("2 瓶理智药", out["text"])
+
+    def test_finished_yet_is_a_status_question(self):
+        for text in ("今天日常弄完没", "日常清好了吗", "1-7打完没有？"):
+            with self.subTest(text=text):
+                self.assertEqual(intents.parse(text), intents.Intent("get_status"))
+
+    def test_plain_requests_still_start(self):
+        for text in ("别忘了清日常", "能帮我清日常吗", "清日常好不好", "早上好，清日常", "多刷一点龙门币", "刷1-7，别吃药",
+                     "不碎石刷CE-6", "刷2小时生息演算", "打3局萨卡兹刷源石锭", "帮我刷1-7用完理智", "没钱了刷点龙门币"):
+            with self.subTest(text=text):
+                self.assertEqual(self.say(text)["type"], "run")
+
+    def test_model_answer_is_checked_too(self):
+        def daily(text, session):
+            return "run_daily", {}
+
+        self.assertEqual(self.say("明天把活儿都干了", daily)["type"], "confirm_request")
+        self.assertEqual(self.say("今天的活儿干一下", daily)["type"], "run")
 
 
 class LlmTests(unittest.TestCase):
