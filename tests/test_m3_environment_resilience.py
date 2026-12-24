@@ -8,7 +8,7 @@ import types
 import unittest
 from unittest import mock
 
-from tests import windows_stand_ins  # noqa: F401
+import windows_stand_ins  # noqa: F401
 import maa_run
 import run_daily
 import run_history

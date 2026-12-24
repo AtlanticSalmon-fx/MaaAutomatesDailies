@@ -1,0 +1,79 @@
+name: Tests
+
+# Checks only: read access, no secrets, never publishes a release.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: Tests on Windows
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+
+      # The home screen tests need MAA's own templates and its OpenCV library.
+      - name: Download the current official MAA release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $release = gh api repos/MaaAssistantArknights/MaaAssistantArknights/releases/latest | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { throw 'Could not read the MAA release.' }
+          $name = "MAA-$($release.tag_name)-win-x64.zip"
+          $asset = $release.assets | Where-Object name -EQ $name
+          if (-not $asset.digest) { throw "No digest for $name" }
+          $zip = Join-Path $env:RUNNER_TEMP $name
+          curl.exe --fail --silent --show-error --location --retry 3 --output $zip $asset.browser_download_url
+          if ($LASTEXITCODE -ne 0) { throw "Could not download $name" }
+          $digest = 'sha256:' + (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($digest -ne $asset.digest) { throw "SHA-256 did not match $name" }
+          $maa = Join-Path $env:RUNNER_TEMP 'maa'
+          Expand-Archive -LiteralPath $zip -DestinationPath $maa
+          "MAA_TEST_RESOURCE_DIR=$maa" >> $env:GITHUB_ENV
+
+      - name: Run every test
+        shell: pwsh
+        run: |
+          python -X utf8 -m unittest discover -s tests -v 2>&1 | Tee-Object -Variable output
+          if ($LASTEXITCODE -ne 0) { throw 'Tests failed.' }
+          if ($output -match '\.\.\. skipped') { throw 'A test was skipped; on Windows all of them must run.' }
+
+  installer:
+    name: Build the installer
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Also runs the tests with the Python runtime that ships in the installer.
+      - name: Build
+        shell: powershell
+        run: .\windows\build-release.ps1
+
+      - name: Keep the unsigned installer for a few days
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-windows-installer
+          path: dist/MaaAutomatesDailies-windows-x64.exe
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0

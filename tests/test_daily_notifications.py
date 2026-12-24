@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from tests import windows_stand_ins  # noqa: F401
+import windows_stand_ins  # noqa: F401
 import daily_notifications as notices
 import run_daily
 
