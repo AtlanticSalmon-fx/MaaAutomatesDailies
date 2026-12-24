@@ -36,7 +36,7 @@ $publicFiles = @(
     'daily_tasks.json', 'config.example.json'
 )
 $agentFiles = @(
-    '__init__.py', 'cli.py', 'guard.py', 'intents.py', 'llm.py', 'session.py', 'stages.py', 'status.py', 'tools.py'
+    '__init__.py', 'cli.py', 'faq.py', 'guard.py', 'intents.py', 'knowledge.py', 'llm.py', 'session.py', 'stages.py', 'status.py', 'tools.py'
 )
 
 function Get-VerifiedDownload($name, $url, $sha256) {
@@ -66,6 +66,7 @@ try {
     foreach ($file in $agentFiles) {
         Copy-Item -LiteralPath (Join-Path (Join-Path $project 'agent') $file) -Destination $agentDir
     }
+    Copy-Item -LiteralPath (Join-Path $project 'knowledge') -Destination $app -Recurse
     Copy-Item -LiteralPath (Join-Path $project 'README.md') -Destination $package
     Copy-Item -LiteralPath (Join-Path $project 'LICENSE') -Destination $package
     $exe = Join-Path $package "$product.exe"

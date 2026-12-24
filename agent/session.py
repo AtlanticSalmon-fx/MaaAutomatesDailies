@@ -17,6 +17,12 @@ SHORTER = {
     llm_texts.LIMIT: "今天交给模型的次数用完了，换个常用说法试试。",
 }
 REFUSED = "好，这次先不动。要停下正在跑的任务，说“停”。"
+UNKNOWN = ("这个我在说明里没查到，不乱猜。可以换个说法再问，"
+           "或者到 https://mad.kalts.it/#feedback 反馈，附上「导出诊断包」生成的文件。")
+CHOOSE = "我没把握，不乱猜。下面哪个是你想问的？回个数字，我把写好的说明给你看：\n"
+SEVERAL = "你问的可能是下面某一个，回个数字：\n"
+NONE_OF_THEM = "都不是的话，换个说法再问。"
+PICK = re.compile(r"^(?:选|第)?\s*([1-3一二三])\s*(?:个|条)?[!！。.吧]*$")
 THINKING = {"type": "thinking"}  # Sent before the (slow) model is asked; the window shows 正在想….
 # Typed answers while a 确定 / 不用了 question is open.
 YES = re.compile(r"^(?:好|好的|好啊|行|可以|确定|确认|嗯|对|是|没问题|ok|yes|y)[!！。.~啊吧的呀]*$", re.I)
@@ -35,12 +41,14 @@ class Session:
               {"type": "thinking"}  via on_wait, before the model is asked
     """
 
-    def __init__(self, status=None, llm=None, last=None, on_wait=None):
+    def __init__(self, status=None, llm=None, last=None, on_wait=None, guide=None):
         # status() returns (info, text); llm(text, session) returns (tool, args) or a reply str;
         # last() returns the launcher's saved 集成战略 / 生息演算 choices.
         self.status = status
         self.llm = llm
         self.last = last
+        self.guide = guide  # Answers usage questions on this computer, see agent.faq.Guide.
+        self.choices = []  # What the numbers of the last list stand for.
         self.pending = None
         self.recent = None  # The Intent last started here, for follow-ups such as “再来一次”.
         self.on_wait = on_wait  # Called with THINKING before the (slow) model is asked.
@@ -63,7 +71,19 @@ class Session:
                 return self.on_confirm(self.pending.id, False)
         # Any other new request cancels an unanswered confirmation.
         self.pending = None
+        pick = PICK.match(text.strip())
+        if pick and self.choices:
+            # The list stays, so that the next number still works.
+            number = "123".find(pick[1]) + 1 or "一二三".index(pick[1]) + 1
+            if number > len(self.choices):
+                return [reply(f"上面只有 {len(self.choices)} 条，回 1 到 {len(self.choices)} 的数字。")]
+            return [reply(self.choices[number - 1].text)]
+        self.choices = []
         found = intents.parse(text, self.recent)
+        if self.guide is not None:
+            answer = self.explain(text, found)
+            if answer is not None:
+                return [reply(answer)]
         if isinstance(found, intents.Reply):
             return [reply(found.text)]
         if found is None:
@@ -73,6 +93,12 @@ class Session:
                 self.on_wait(dict(THINKING))
             answer = self.llm(text, self)
             if isinstance(answer, str):
+                # The model may turn a sentence into a command, but not answer a usage question:
+                # it has not read the documents.
+                if (self.guide is not None and answer not in SHORTER
+                        and intents.usage_question(text, found) is not None):
+                    items, _ = self.guide.nearest(text)
+                    answer = self.offer(CHOOSE, items) if items else UNKNOWN
                 return [reply(self.missed(answer))]
             tool, args = answer
         else:
@@ -85,6 +111,27 @@ class Session:
         if reason == "refused":
             return [reply(REFUSED)]
         return self.perform(action, reason)
+
+    def explain(self, text, found):
+        """The answer to a usage question, or None when this is not one."""
+        if intents.may_ask(text, found):
+            answers = self.guide.answers(text)
+            if len(answers) == 1:
+                return answers[0].text
+            if answers:
+                return self.offer(SEVERAL, answers)
+        asked = intents.usage_question(text, found)
+        if asked is None:
+            return None
+        # Nothing written for it: never guess, let the player choose.
+        items, clear = self.guide.nearest(text)
+        if asked == "maybe" and not clear:
+            return None
+        return self.offer(CHOOSE, items) if items else UNKNOWN
+
+    def offer(self, lead, items):
+        self.choices = items
+        return lead + "".join(f"{n}. {item.title}\n" for n, item in enumerate(items, 1)) + NONE_OF_THEM
 
     def missed(self, text):
         """Examples the first time; a short answer for later misses."""

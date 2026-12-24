@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from agent import cli, intents, llm, session as session_module
+from agent import cli, faq, intents, knowledge, llm, session as session_module
 from agent.session import Session
 from agent.stages import StageError, find_stage, normalize_stage
 from agent.tools import Action, ToolError, build_action
@@ -516,7 +516,106 @@ class LlmTests(unittest.TestCase):
         self.assertEqual(replied.handle({"type": "user", "text": "讲个笑话"})[0]["text"], "好的")
 
 
+class KnowledgeTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.guide = faq.Guide()
+
+    def chat(self, llm=None):
+        return Session(status=idle_status(), llm=llm, guide=self.guide)
+
+    def say(self, text, **kwargs):
+        return self.chat(**kwargs).handle({"type": "user", "text": text})[0]
+
+    def test_chunks_keep_their_heading_and_size(self):
+        chunks = knowledge.load()
+        self.assertEqual({c.source for c in chunks}, {"MAD 说明", "MAD 报错说明", "MAA 文档"})
+        self.assertIn("常见问题 › 连接错误 › 重启电脑", {c.title for c in chunks})
+        self.assertFalse([c.title for c in chunks if "从源码运行" in c.title])
+        long = "\n\n".join(["一二三四五六七八九十" * 10] * 9)
+        self.assertEqual([len(p) for p in knowledge.split(long, 400)], [302, 302, 302])
+
+    def test_every_written_answer_rests_on_the_documents(self):
+        chunks = [knowledge.squeeze(c.text) for c in knowledge.load()]
+        for entry in faq.ENTRIES:
+            self.assertTrue(entry.basis, entry.ask)
+            for sentence in entry.basis:
+                with self.subTest(ask=entry.ask, sentence=sentence):
+                    self.assertTrue(any(knowledge.squeeze(sentence) in c for c in chunks))
+        self.assertEqual(len({e.ask for e in faq.ENTRIES}), len(faq.ENTRIES))
+
+    def test_a_written_answer_comes_with_its_source(self):
+        for text, part in (("maa萌新跟mumu死活连不上", "名称带 adb 的进程"), ("可以连接但是没有反应", "重启一次"),
+                           ("maa下不了", "mad.kalts.it"), ("公招异常", "招聘许可"), ("日志在哪", "MAA-Daily")):
+            with self.subTest(text=text):
+                out = self.say(text, llm=lambda text, s: self.fail("the model was asked"))
+                self.assertEqual(out["type"], "reply")
+                self.assertIn(part, out["text"])
+                self.assertIn("\n\n来源：MA", out["text"])
+
+    def test_unsure_offers_a_list_and_numbers_choose(self):
+        chat = self.chat()
+        say = lambda text: chat.handle({"type": "user", "text": text})[0]["text"]  # noqa: E731
+        listed = say("mumu怎么录屏")
+        self.assertTrue(listed.startswith(session_module.CHOOSE + "1. "))
+        self.assertNotIn("来源：", listed)
+        self.assertEqual(len(chat.choices), 3)
+        for typed, number in (("2", 2), ("第一个", 1), ("选3", 3)):
+            self.assertEqual(say(typed), chat.choices[number - 1].text)
+        self.assertIn("来源：", say("3"))
+        chat.choices = chat.choices[:2]
+        self.assertIn("只有 2 条", say("3"))
+        # The list is gone after anything else, and 1-7 is a stage, not a choice.
+        self.assertEqual(chat.handle({"type": "user", "text": "刷1-7"})[0]["type"], "run")
+        self.assertEqual(chat.choices, [])
+        self.assertEqual(say("2"), session_module.FALLBACK)
+
+    def test_says_so_when_the_documents_have_no_answer(self):
+        for text in ("怎么把窗口字体调大", "怎么更新显卡驱动"):
+            with self.subTest(text=text):
+                self.assertEqual(self.say(text)["text"], session_module.UNKNOWN)
+
+    def test_commands_never_become_questions(self):
+        for text, kind in (("帮我清日常", "run"), ("能帮我清下日常吗", "run"), ("刷1-7用完理智", "run"), ("停", "stop"),
+                           ("暂停", "stop"), ("不要清日常", "reply"), ("明天清日常", "confirm_request"),
+                           ("每天刷1-7", "confirm_request"), ("萨卡兹肉鸽来两局", "run"), ("吃2瓶药刷1-7", "confirm_request")):
+            with self.subTest(text=text):
+                plain = Session(status=idle_status()).handle({"type": "user", "text": text})
+                asked = self.chat().handle({"type": "user", "text": text})
+                self.assertEqual(asked[0]["type"], kind)
+                for out in plain + asked:
+                    out.pop("id", None)
+                self.assertEqual(plain, asked)
+        # The model still gets what is neither a rule nor a usage question.
+        self.assertEqual(self.say("讲个笑话", llm=lambda text, s: "好的")["text"], "好的")
+        self.assertEqual(self.say("CE-6今天开吗", llm=lambda text, s: "好的")["text"], "好的")
+
+    def test_the_model_does_not_answer_usage_questions(self):
+        text = "用这个会不会封号"
+        self.assertEqual(self.say(text, llm=lambda text, s: "不会封号，放心。")["text"], session_module.UNKNOWN)
+        self.assertEqual(self.say(text, llm=lambda text, s: llm.OFFLINE)["text"], llm.OFFLINE)
+        self.assertEqual(self.say("能不能看看弄得怎么样了", llm=lambda text, s: ("get_status", {}))["text"], idle_status()()[1])
+
+    def test_a_complaint_about_a_task_does_not_offer_to_start_it(self):
+        for text in ("肉鸽老是选预选", "maa肉鸽问题", "刷肉鸽一直重复探索是为什么"):
+            with self.subTest(text=text):
+                self.assertEqual(self.say(text)["type"], "reply")
+
+    def test_missing_documents_do_not_break_the_assistant(self):
+        chat = Session(status=idle_status(), guide=faq.Guide(Path("/nonexistent/a/b")))
+        self.assertIn("adb", chat.handle({"type": "user", "text": "模拟器连不上怎么办"})[0]["text"])
+        self.assertEqual(chat.handle({"type": "user", "text": "清日常"})[0]["type"], "run")
+
+
 class PackagingTests(unittest.TestCase):
+    def test_documents_are_packaged_with_their_licence(self):
+        root = Path(__file__).resolve().parents[1]
+        script = (root / "windows" / "build-release.ps1").read_text(encoding="utf-8")
+        self.assertIn("(Join-Path $project 'knowledge')", script)
+        folder = root / "knowledge" / "maa"
+        self.assertIn("AFFERO", (folder / "LICENSE").read_text(encoding="utf-8"))
+        self.assertEqual({p.stem for p in folder.glob("*.md")} - {"NOTICE"}, set(knowledge.MAA_DOCS))
+
     def test_every_agent_module_is_packaged(self):
         root = Path(__file__).resolve().parents[1]
         script = (root / "windows" / "build-release.ps1").read_text(encoding="utf-8")
