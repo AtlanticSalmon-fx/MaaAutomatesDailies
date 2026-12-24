@@ -194,14 +194,26 @@ class Library:
         self.root = root
         self.index = None
 
-    def lookup(self, question):
-        """(passages, sure). No passages: the documents do not cover the question."""
+    def chunks(self):
         if self.index is None:
             self.index = Index(load(self.root))
-        found = self.index.search(question, FOUND)
+        return self.index.chunks
+
+    def search(self, question, k):
+        self.chunks()
+        return self.index.search(question, k)
+
+    def lookup(self, question):
+        """(passages, sure). No passages: the documents do not cover the question."""
+        found = self.search(question, FOUND)
         if not found or found[0][1] < MAYBE:
             return [], False
         return [chunk for chunk, _ in found], found[0][1] >= SURE
+
+
+def squeeze(text):
+    """Without spaces and line breaks, to find a sentence again."""
+    return re.sub(r"\s+", "", text)
 
 
 def cite(chunks):

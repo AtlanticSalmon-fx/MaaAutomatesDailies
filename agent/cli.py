@@ -16,7 +16,7 @@ import sys
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from agent import knowledge  # noqa: E402
+from agent import faq  # noqa: E402
 from agent import llm as llm_module  # noqa: E402
 from agent import status as status_module  # noqa: E402
 from agent.session import Session  # noqa: E402
@@ -94,8 +94,7 @@ def main(argv=None):
         sys.stdin.reconfigure(encoding="utf-8")
     session = Session(status=default_status, last=saved_choices,
                       llm=None if args.offline else llm_module.make_llm(),
-                      lookup=knowledge.Library().lookup,
-                      ask=None if args.offline else llm_module.make_asker())
+                      guide=faq.Guide())
     (repl if args.repl else json_lines)(session)
     return 0
 

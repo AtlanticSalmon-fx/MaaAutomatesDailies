@@ -3,8 +3,6 @@
 Only the sentence and the task last started in this chat are sent. The answer is a
 tool call, checked again by agent.tools.build_action, or a short text reply.
 Standard library only: the launcher's Python has no extra packages.
-
-Usage questions go to /api/ask with the passages found on this computer; see make_asker.
 """
 
 import json
@@ -12,7 +10,6 @@ import urllib.error
 import urllib.request
 
 ENDPOINT = "https://mad.kalts.it/api/chat"
-ASK_ENDPOINT = "https://mad.kalts.it/api/ask"
 TIMEOUT_SECONDS = 20  # The server gives the model up to 15 s.
 EXAMPLES = "常用说法不受影响，比如“清日常”“刷1-7用完理智”“打5局萨卡兹”。"
 LIMIT = "今天交给模型理解的次数用完了，明天再试。" + EXAMPLES
@@ -46,35 +43,3 @@ def make_llm(endpoint=ENDPOINT, opener=urllib.request.urlopen, timeout=TIMEOUT_S
         return UNCLEAR
 
     return llm
-
-
-def make_asker(endpoint=ASK_ENDPOINT, opener=urllib.request.urlopen, timeout=TIMEOUT_SECONDS):
-    """Return ask(question, passages) → (answer, numbers of the passages it used), or None.
-
-    answer is "" when the model finds no answer in the passages. None means it could not be asked
-    (offline, over the daily limit, a server without /api/ask); the passages are shown instead.
-    """
-
-    def ask(question, passages):
-        payload = {"question": str(question)[:200],
-                   "passages": [{"title": p.source + " " + p.title, "text": p.text[:600]} for p in passages[:10]]}
-        request = urllib.request.Request(
-            endpoint, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"), method="POST",
-            headers={"Content-Type": "application/json; charset=utf-8", "User-Agent": "MaaAutomatesDailies-chat"})
-        try:
-            with opener(request, timeout=timeout) as response:
-                data = json.loads(response.read().decode("utf-8"))
-        except (urllib.error.URLError, OSError, ValueError):
-            return None
-        if not isinstance(data, dict):
-            return None
-        if data.get("unknown") is True:
-            return "", []
-        answer, used = data.get("answer"), data.get("sources")
-        # An answer that names no passage may be made up: do not show it.
-        if (not isinstance(answer, str) or not answer.strip() or not isinstance(used, list) or not used
-                or any(type(n) is not int or not 1 <= n <= len(payload["passages"]) for n in used)):
-            return None
-        return answer.strip()[:500], used
-
-    return ask

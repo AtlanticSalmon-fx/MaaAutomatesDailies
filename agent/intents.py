@@ -90,13 +90,31 @@ LATER = re.compile(
     r"|(?:分钟|小时|钟头)(?:之后|以后|后)|(?:等|到).{1,10}再|(?:[了完]|之后|以后)再(?![来次])")
 QUESTION = re.compile(r"[?]$|(?:吗|(?<!什)么|没|没有|呢)[啊呀]?[?!。]*$|为什么|为啥|怎么|多少|几点|是不是|有没有|要不要|该不该|(.)不\1")
 # Questions about installing and using MAD, for the bundled documents.
-HOW = re.compile(r"怎么|怎样|如何|为什么|为啥|咋|哪[里儿个些]|在哪|什么|多久|多少|几点|会不会|能不能|是不是|有没有|要不要|[吗么呢?]\s*$")
-TROUBLE = re.compile(r"连不上|连接不上|连不了|闪退|崩溃|报错|报毒|出错|错误|失败|打不开|启动不了|黑屏|白屏|卡住|卡死|没反应|不动|识别不"
+HOW = re.compile(r"怎么|怎样|如何|为什么|为啥|咋|哪[里儿个些]|[在去]哪|什么|多久|多少|几点|会不会|能不能|是不是|有没有|要不要|[吗么呢?]\s*$")
+TROUBLE = re.compile(r"连不上|连接不上|连不了|闪退|崩溃|报错|报毒|出错|错误|异常|失败|打不开|启动不了|黑屏|白屏|卡住|卡死|[会老总]卡|没反应|不动|识别不"
                      r"|缺失|缺少|误报|悲报|掉线|掉登录|乱码|打不了|用不了|自己暂停")
 SUBJECT = re.compile(r"模拟器|mumu|雷电|蓝叠|adb|maa|mad|启动器|安装|装|下载|更新|升级|配置|设置|日志|诊断|通知|弹窗|分辨率|端口|权限|管理员"
                      r"|杀毒|病毒|运行库|win|系统|窗口|截图|自动运行|自动跑|定时|开机|睡眠|登录|账号|密码|隐私|上传|加速器|网络|手机|电脑", re.I)
 REQUEST = re.compile(r"(?<!会)(?:帮我|给我|替我)|帮忙|麻烦")
 WHY = re.compile(r"为什么|为啥|怎么办|怎么回事|咋")
+
+
+def may_ask(text, found):
+    """May a written answer (agent.faq) come before what parse() made of the sentence?
+
+    The entries are strict themselves; this only keeps commands from being answered instead of done.
+    """
+    text = clean(text).strip()
+    trouble, how = TROUBLE.search(text), HOW.search(text)
+    if isinstance(found, Intent):
+        if REQUEST.search(text) and not trouble:
+            return False
+        if found.tool == "stop":
+            return bool(trouble)
+        if found.tool == "get_status":
+            return bool(trouble or how)
+        return bool((trouble or how) and doubt(text))
+    return True
 
 
 def usage_question(text, found):

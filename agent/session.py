@@ -3,7 +3,6 @@
 import re
 
 from agent import guard, intents
-from agent import knowledge
 from agent import llm as llm_texts
 from agent.tools import ToolError, build_action
 
@@ -20,6 +19,10 @@ SHORTER = {
 REFUSED = "好，这次先不动。要停下正在跑的任务，说“停”。"
 UNKNOWN = ("这个我在说明里没查到，不乱猜。可以换个说法再问，"
            "或者到 https://mad.kalts.it/#feedback 反馈，附上「导出诊断包」生成的文件。")
+CHOOSE = "我没把握，不乱猜。下面哪个是你想问的？回个数字，我把写好的说明给你看：\n"
+SEVERAL = "你问的可能是下面某一个，回个数字：\n"
+NONE_OF_THEM = "都不是的话，换个说法再问。"
+PICK = re.compile(r"^(?:选|第)?\s*([1-3一二三])\s*(?:个|条)?[!！。.吧]*$")
 THINKING = {"type": "thinking"}  # Sent before the (slow) model is asked; the window shows 正在想….
 # Typed answers while a 确定 / 不用了 question is open.
 YES = re.compile(r"^(?:好|好的|好啊|行|可以|确定|确认|嗯|对|是|没问题|ok|yes|y)[!！。.~啊吧的呀]*$", re.I)
@@ -38,16 +41,14 @@ class Session:
               {"type": "thinking"}  via on_wait, before the model is asked
     """
 
-    def __init__(self, status=None, llm=None, last=None, on_wait=None, lookup=None, ask=None):
+    def __init__(self, status=None, llm=None, last=None, on_wait=None, guide=None):
         # status() returns (info, text); llm(text, session) returns (tool, args) or a reply str;
         # last() returns the launcher's saved 集成战略 / 生息演算 choices.
         self.status = status
         self.llm = llm
         self.last = last
-        # lookup(question) returns (passages, sure) from the documents on this computer;
-        # ask(question, passages) lets the model word the answer, see agent.llm.make_asker.
-        self.lookup = lookup
-        self.ask = ask
+        self.guide = guide  # Answers usage questions on this computer, see agent.faq.Guide.
+        self.choices = []  # What the numbers of the last list stand for.
         self.pending = None
         self.recent = None  # The Intent last started here, for follow-ups such as “再来一次”.
         self.on_wait = on_wait  # Called with THINKING before the (slow) model is asked.
@@ -70,12 +71,19 @@ class Session:
                 return self.on_confirm(self.pending.id, False)
         # Any other new request cancels an unanswered confirmation.
         self.pending = None
+        pick = PICK.match(text.strip())
+        if pick and self.choices:
+            # The list stays, so that the next number still works.
+            number = "123".find(pick[1]) + 1 or "一二三".index(pick[1]) + 1
+            if number > len(self.choices):
+                return [reply(f"上面只有 {len(self.choices)} 条，回 1 到 {len(self.choices)} 的数字。")]
+            return [reply(self.choices[number - 1].text)]
+        self.choices = []
         found = intents.parse(text, self.recent)
-        asked = intents.usage_question(text, found) if self.lookup is not None else None
-        if asked:
-            passages, sure = self.lookup(text)
-            if asked == "yes" or sure:
-                return [reply(self.explain(text, passages, sure))]
+        if self.guide is not None:
+            answer = self.explain(text, found)
+            if answer is not None:
+                return [reply(answer)]
         if isinstance(found, intents.Reply):
             return [reply(found.text)]
         if found is None:
@@ -98,26 +106,26 @@ class Session:
             return [reply(REFUSED)]
         return self.perform(action, reason)
 
-    def explain(self, question, passages, sure):
-        """Answer from the documents, always with the source; say so when they have no answer."""
-        if not passages:
-            return UNKNOWN
-        if self.ask is not None:
-            if self.on_wait is not None:
-                self.on_wait(dict(THINKING))
-            answer = self.ask(question, passages)
-            if answer is not None:
-                text, used = answer
-                return text + "\n\n" + knowledge.cite([passages[n - 1] for n in used]) if text else UNKNOWN
-        # The passages as they are. The first one is often not the right one (see evals/), so say
-        # how sure this is and name the others.
-        best, others = passages[0], []
-        for chunk in passages[1:3]:
-            if chunk.title != best.title and chunk.title not in others:
-                others.append(chunk.title)
-        lead = "说明里最接近的是这段：\n" if sure else "没查到确切的说明，最接近的是这段，不一定对得上：\n"
-        more = "\n也可能在：" + "".join(f"《{title}》" for title in others) if others else ""
-        return lead + best.text + "\n\n" + knowledge.cite([best]) + more
+    def explain(self, text, found):
+        """The answer to a usage question, or None when this is not one."""
+        if intents.may_ask(text, found):
+            answers = self.guide.answers(text)
+            if len(answers) == 1:
+                return answers[0].text
+            if answers:
+                return self.offer(SEVERAL, answers)
+        asked = intents.usage_question(text, found)
+        if asked is None:
+            return None
+        # Nothing written for it: never guess, let the player choose.
+        items, clear = self.guide.nearest(text)
+        if asked == "maybe" and not clear:
+            return None
+        return self.offer(CHOOSE, items) if items else UNKNOWN
+
+    def offer(self, lead, items):
+        self.choices = items
+        return lead + "".join(f"{n}. {item.title}\n" for n, item in enumerate(items, 1)) + NONE_OF_THEM
 
     def missed(self, text):
         """Examples the first time; a short answer for later misses."""
