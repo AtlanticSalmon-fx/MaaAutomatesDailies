@@ -57,7 +57,7 @@ def make_asker(endpoint=ASK_ENDPOINT, opener=urllib.request.urlopen, timeout=TIM
 
     def ask(question, passages):
         payload = {"question": str(question)[:200],
-                   "passages": [{"title": p.source + " " + p.title, "text": p.text[:600]} for p in passages[:3]]}
+                   "passages": [{"title": p.source + " " + p.title, "text": p.text[:600]} for p in passages[:10]]}
         request = urllib.request.Request(
             endpoint, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"), method="POST",
             headers={"Content-Type": "application/json; charset=utf-8", "User-Agent": "MaaAutomatesDailies-chat"})

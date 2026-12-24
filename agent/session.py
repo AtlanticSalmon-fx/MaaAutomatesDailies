@@ -112,7 +112,7 @@ class Session:
         # The passages as they are. The first one is often not the right one (see evals/), so say
         # how sure this is and name the others.
         best, others = passages[0], []
-        for chunk in passages[1:]:
+        for chunk in passages[1:3]:
             if chunk.title != best.title and chunk.title not in others:
                 others.append(chunk.title)
         lead = "说明里最接近的是这段：\n" if sure else "没查到确切的说明，最接近的是这段，不一定对得上：\n"

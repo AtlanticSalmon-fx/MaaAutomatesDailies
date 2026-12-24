@@ -34,6 +34,7 @@ LIMIT = 400          # Characters per chunk. A single longer paragraph or table 
 K1, B = 1.5, 0.75    # The usual BM25 settings.
 OWN_BOOST = 1.5      # MAD's own documents first: MAA's describe buttons MAD does not have.
 # How much of the question the best passage must mention. Chosen on the DEV questions in evals/.
+FOUND = 10  # passages handed on; the server ranks them again, without it only the first 3 are shown
 SURE = 0.35          # From here on: answer with it.
 MAYBE = 0.2          # From here on: “没查到确切的说明，最接近的是…”. Below: “没查到”.
 
@@ -197,7 +198,7 @@ class Library:
         """(passages, sure). No passages: the documents do not cover the question."""
         if self.index is None:
             self.index = Index(load(self.root))
-        found = self.index.search(question)
+        found = self.index.search(question, FOUND)
         if not found or found[0][1] < MAYBE:
             return [], False
         return [chunk for chunk, _ in found], found[0][1] >= SURE

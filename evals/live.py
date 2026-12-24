@@ -22,7 +22,7 @@ from run import right  # noqa: E402
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--endpoint", default=llm.ASK_ENDPOINT)
-    parser.add_argument("--set", choices=("dev", "test"), default="dev")
+    parser.add_argument("--set", choices=("dev", "test", "real"), default="dev")
     parser.add_argument("--limit", type=int, default=30, help="最多问几次，正式接口每台设备每天 30 次")
     parser.add_argument("--out", default="live.json")
     options = parser.parse_args()
@@ -60,8 +60,8 @@ def main():
         row.update(result="失败" if answer is None else "回答" if answer[0] else "说没查到",
                    status=status.get("code"), seconds=round(time.time() - started, 1),
                    answer=answer and answer[0], used=answer and answer[1],
-                   gold=[right(p, answers) for p in passages[:3]],
-                   passages=[{"title": p.source + " " + p.title, "text": p.text} for p in passages[:3]])
+                   gold=[right(p, answers) for p in passages],
+                   passages=[{"title": p.source + " " + p.title, "text": p.text} for p in passages])
         print(question, "→", row["result"], row["status"], row["seconds"], row["answer"] or "", flush=True)
         Path(options.out).write_text(json.dumps(results, ensure_ascii=False, indent=1), encoding="utf-8")
         if failures == 3:

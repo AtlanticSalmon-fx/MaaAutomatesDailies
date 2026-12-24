@@ -575,7 +575,7 @@ class KnowledgeTests(unittest.TestCase):
         text = self.say("提示安装文件缺失怎么办", ask=ask)["text"]
         self.assertTrue(text.startswith("先把被删的文件找回来。\n\n来源：MAA 文档"))
         body, url, _ = opener.sent[0]
-        self.assertEqual((url, len(body["passages"])), (llm.ASK_ENDPOINT, 3))
+        self.assertEqual((url, len(body["passages"])), (llm.ASK_ENDPOINT, 10))
         self.assertLessEqual(max(len(p["text"]) for p in body["passages"]), 600)
 
     def test_the_model_may_find_no_answer(self):
@@ -588,7 +588,7 @@ class KnowledgeTests(unittest.TestCase):
         cases = [self.asker(error=e)[0] for e in (missing, TimeoutError())]
         # An answer that names no passage, or one that was not sent, is not shown.
         cases += [self.asker(a)[0] for a in ([], {"answer": "重装"}, {"answer": "重装", "sources": []},
-                                             {"answer": "重装", "sources": [9]}, {"answer": "重装", "sources": [True]})]
+                                             {"answer": "重装", "sources": [11]}, {"answer": "重装", "sources": [True]})]
         for ask in cases:
             self.assertIn("filelist.txt", self.say("提示安装文件缺失怎么办", ask=ask)["text"])
 
