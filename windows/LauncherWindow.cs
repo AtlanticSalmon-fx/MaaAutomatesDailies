@@ -1057,7 +1057,7 @@ namespace MaaAutomatesDailies
             bool needsLogin = false;
             try
             {
-                await DailyCommand(false);
+                await DailyCommand();
                 sessionFailureStage = null;
                 sessionFailureKind = null;
                 return "今天的日常已完成。";
@@ -1073,17 +1073,9 @@ namespace MaaAutomatesDailies
             return "今天的日常已完成。";
         }
 
-        private async Task<string> RunDaily(bool check)
+        private Task<string> DailyCommand()
         {
-            SaveConfig();
-            if (!check) return await ExecuteDailyLoop();
-            await DailyCommand(true);
-            return "配置与版本检查已完成。";
-        }
-
-        private Task<string> DailyCommand(bool check)
-        {
-            return Command(Python, PythonArgs("run_daily.py", check ? new[] { "--check" } : new string[0]), false);
+            return Command(Python, PythonArgs("run_daily.py"), false);
         }
 
         private string SelectedDailyTime()

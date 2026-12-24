@@ -340,7 +340,7 @@ namespace MaaAutomatesDailies
             content.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
             string prompt = hadPrevious
-                ? "上次选的模拟器未找到。你的游戏在哪个模拟器里？以后会自动使用这个选择。"
+                ? "上次选的模拟器没找到，或者你想换一个。你的游戏在哪个模拟器里？以后会自动使用这个选择。"
                 : "你的游戏在哪个模拟器里？以后会自动使用这个选择。";
             var promptBlock = new TextBlock {
                 Text = prompt,
