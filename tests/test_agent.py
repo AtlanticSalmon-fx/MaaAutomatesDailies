@@ -408,6 +408,14 @@ class DoubtTests(unittest.TestCase):
                 self.assertEqual(self.say(text)["type"], "confirm_request")
         self.assertIn("没法等到", self.say("明天清日常")["text"])
 
+    def test_telling_or_in_a_while_asks_first(self):
+        for text in ("我在刷1-7", "我在清日常", "还在刷1-7", "今天清日常了", "刷1-7了", "领奖励了", "一会再刷1-7", "一会儿清日常"):
+            with self.subTest(text=text):
+                self.assertEqual(self.say(text)["type"], "confirm_request")
+        for text in ("现在刷1-7", "现在清日常", "开始清日常了", "刷一会1-7", "清日常吧"):
+            with self.subTest(text=text):
+                self.assertEqual(self.say(text)["type"], "run")
+
     def test_confirmed_doubt_starts_the_task(self):
         session = Session(status=idle_status())
         session.handle({"type": "user", "text": "明天清日常"})
