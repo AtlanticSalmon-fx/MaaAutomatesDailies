@@ -29,6 +29,7 @@ SEVERAL = "你问的可能是下面某一个，回个数字：\n"
 NONE_OF_THEM = "都不是的话，换个说法再问。"
 PICK = re.compile(r"^(?:选|第)?\s*([1-3一二三])\s*(?:个|条)?[!！。.吧]*$")
 SEVERAL_STAGES = "一句话里有几个关卡，我不确定每关刷几次。可以说“CE-6和LS-6各刷3次”，或者“先刷CE-6 3次，再刷LS-6 2次”。"
+IF_NOT_DONE = re.compile(r"没.{0,4}?(?:就|的话)|如果|要是|(?:完|好|过)了?的话")
 BUSY = "正在按步骤做事，等它做完，或者说“停”。只想取消后面的，说“后面的不做了”。"
 CANCEL_REST = re.compile(r"(?:后面|剩下|其他|别的|接下来)的?(?:步骤|任务|事)?(?:都|也|就)?(?:不用|不要|别|不|取消)(?:再)?(?:做|弄|刷|打|继续|管)?了?"
                          r"|不用继续|别继续了?|取消后面")
@@ -110,13 +111,21 @@ class Session:
         planned = plans.split(text, self.recent)
         if planned is not None:
             return self.begin_split(text, *planned)
-        if isinstance(found, intents.Intent) and found.tool == "fight" and len(plans.stages_in(text)) > 1 \
-                and intents.doubt(text) not in ("refused", "question"):
-            # Several stages in one breath and the rules could not share the work out:
-            # picking the first one would quietly drop the rest.
-            if self.llm is None:
-                return [reply(SEVERAL_STAGES)]
-            found = None
+        # The rules caught one task in a sentence that asks for more. Doing just that one would
+        # quietly drop the rest, so the model gets the sentence; without it the rules' reading
+        # (understood) stands, but it asks first.
+        understood, partly = None, False
+        if isinstance(found, intents.Intent) and intents.doubt(text) not in ("refused", "question"):
+            if found.tool == "fight" and len(plans.stages_in(text)) > 1:
+                if self.llm is None:
+                    return [reply(SEVERAL_STAGES)]
+                found = None
+            elif found.tool in intents.STARTING_TOOLS and plans.joined(text) and intents.doubt(text) != "later":
+                understood, partly = found, True
+            elif found.tool == "get_status" and IF_NOT_DONE.search(text):
+                understood = found  # “看看清了没，没清就清掉” wants more than the status.
+            if understood is not None and self.llm is not None:
+                found = None
         if isinstance(found, intents.Reply):
             return [reply(found.text)]
         if found is None:
@@ -125,6 +134,10 @@ class Session:
             if self.on_wait is not None:
                 self.on_wait(dict(THINKING))
             answer = self.llm(text, self)
+            if understood is not None and isinstance(answer, str) and answer in SHORTER:
+                answer = (understood.tool, understood.args)  # The model cannot be asked: as the rules read it.
+            elif understood is not None:
+                partly = False
             if isinstance(answer, str):
                 # The model may turn a sentence into a command, but not answer a usage question:
                 # it has not read the documents.
@@ -145,7 +158,7 @@ class Session:
         reason = intents.doubt(text, understood=found is None) if tool in intents.STARTING_TOOLS else None
         if reason == "refused":
             return [reply(REFUSED)]
-        return self.perform(action, reason)
+        return self.perform(action, "partly" if partly else reason)
 
     def explain(self, text, found):
         """The answer to a usage question, or None when this is not one."""
@@ -207,6 +220,8 @@ class Session:
                 text = guard.confirmation_text(args["stage"], args["times"], args["medicine"], args["stone"])
             if doubt == "later":
                 text = "我没法等到你说的时候再开始。" + text
+            if doubt == "partly":
+                text = "这句话我只听懂了一部分。" + text
             return [{"type": "confirm_request", "id": self.pending.id, "text": text}]
         return self.start(action)
 

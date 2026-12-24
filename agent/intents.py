@@ -49,7 +49,8 @@ NO_MEDICINE = re.compile(r"(?:不|别|不要|不用|不能)(?:吃|用|喝)?(?:�
 NO_STONE = re.compile(r"(?:不|别|不要|不用|不能)(?:碎|用|吃)?(?:源)?石")
 MEDICINE = re.compile(r"(?:吃|用|喝|嗑)\s*" + NUMBER + r"?\s*(?:瓶|个|支)?\s*(?:理智)?药")
 STONE = re.compile(r"(?:碎|用|吃|砸)\s*" + NUMBER + r"?\s*(?:颗|个|块)?\s*(?:源)?石")
-AWARD = re.compile(r"领(?:取|一下|下|个)?(?:任务)?奖励|领奖|收(?:一下)?邮件|领(?:一下)?邮件")
+AWARD = re.compile(r"领(?:取|一下|下|个)?(?:任务)?奖励|领奖|收(?:一下)?邮件|领(?:一下)?邮件"
+                   r"|奖励(?:先|都|也|给我|帮我)*(?:领|收)(?![了完过]?[吗没么])")  # “把奖励领了”, “奖励先领掉”
 # 集成战略: theme nicknames → MAA theme codes (run_daily.ROGUE_THEMES).
 ROGUE_THEME_WORDS = {"傀影": "Phantom", "猩红孤钻": "Phantom", "水月": "Mizuki", "深蓝之树": "Mizuki",
                      "萨米": "Sami", "银凇": "Sami", "萨卡兹": "Sarkaz", "无终奇语": "Sarkaz",

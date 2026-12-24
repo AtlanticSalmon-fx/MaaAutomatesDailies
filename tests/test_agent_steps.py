@@ -277,6 +277,37 @@ class ModelStepTests(unittest.TestCase):
         self.assertEqual(world.say("钱本和狗粮本都刷几把")[0]["text"], "每关刷几次？")
 
 
+class PartlyUnderstoodTests(unittest.TestCase):
+    """The rules caught one task in a sentence that asks for more."""
+
+    def test_without_the_model_it_asks_before_doing_the_part_it_understood(self):
+        out = World().say("先整理一下仓库，然后刷1-7")
+        self.assertEqual(runs(out), [])
+        self.assertEqual(text_of(out), "这句话我只听懂了一部分。现在开始刷 1-7 到理智用完吗？")
+        self.assertEqual(World().say("十一点半再刷红票")[0]["text"][:8], "我没法等到你说的")
+
+    def test_the_model_gets_the_whole_sentence(self):
+        world = World(model=[[("award", {}), ("fight", {"stage": "1-7"})]])
+        self.assertEqual(runs(world.say("先把该收的收了，然后刷1-7")), [["--award"]])
+        offline = World(model=[llm.OFFLINE])
+        self.assertIn("只听懂了一部分", text_of(offline.say("先整理一下仓库，然后刷1-7")))
+        cannot = World(model=["整理仓库我做不到。"])
+        self.assertEqual(text_of(cannot.say("先整理一下仓库，然后刷1-7")), "整理仓库我做不到。")
+
+    def test_a_status_question_with_a_condition(self):
+        text = "看看日常清了没，没清就清掉"
+        self.assertEqual(text_of(World().say(text)), "状态文本")
+        self.assertEqual(text_of(World(model=[llm.LIMIT]).say(text)), "状态文本")
+        world = World(model=[[("get_status", {})], [("run_daily", {})]], status_text="今天还没清日常。")
+        out = world.say(text)
+        self.assertEqual(runs(world.answer(out)), [[]])
+        self.assertEqual(World(model=["不该用到"]).say("今天日常做完了吗")[0]["text"], "状态文本")
+
+    def test_rewards_said_object_first(self):
+        self.assertEqual(intents.parse("把奖励领了"), intents.Intent("award"))
+        self.assertEqual(intents.parse("奖励领了吗"), intents.Intent("get_status"))
+
+
 class LlmStepTests(unittest.TestCase):
     def ask(self, answer, history=None):
         sent = []

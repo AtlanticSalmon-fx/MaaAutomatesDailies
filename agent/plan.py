@@ -192,6 +192,11 @@ def _parts(text):
     return parts
 
 
+def joined(text):
+    """Does the sentence put one thing after another (“…，然后…”), whatever the parts are?"""
+    return len([part for part in THEN.split(intents.clean(text).strip()) if part and part.strip()]) > 1
+
+
 def _bare(part):
     return FINISHED.sub("", DONE_TAIL.sub("", LEAD.sub("", part.strip())))
 
