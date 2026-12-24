@@ -22,11 +22,12 @@ import re
 import sys
 import tempfile
 from urllib.request import Request, urlopen
+from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from mirror_manifest import canonical_payload_bytes  # noqa: E402
+from mirror_manifest import canonical_payload_bytes, verify_manifest_document  # noqa: E402
 
 MIRROR_BASE = "https://mad.kalts.it"
 KEY_ID = "mad-release-rsa4096-v1"
@@ -50,6 +51,7 @@ def download_and_hash(url, dest):
     digest = hashlib.sha256()
     size = 0
     with urlopen(Request(url, headers={"User-Agent": "MAD-Mirror-Sync/1"}), timeout=300) as resp, dest.open("wb") as out:
+        declared = resp.headers.get("Content-Length")
         while True:
             chunk = resp.read(1024 * 1024)
             if not chunk:
@@ -57,6 +59,8 @@ def download_and_hash(url, dest):
             out.write(chunk)
             digest.update(chunk)
             size += len(chunk)
+    if declared is not None and int(declared) != size:
+        raise RuntimeError(f"Incomplete download of {url}: {size} of {declared} bytes")
     return size, digest.hexdigest()
 
 
@@ -99,12 +103,13 @@ def r2_client():
     )
 
 
-def object_exists(s3, bucket, key, expected_size=None):
+def object_matches(s3, bucket, key, sha256):
+    """Objects stored before the digest was recorded count as different and are uploaded once more."""
     try:
         head = s3.head_object(Bucket=bucket, Key=key)
-        return expected_size is None or head.get("ContentLength") == expected_size
     except Exception:
         return False
+    return (head.get("Metadata") or {}).get("sha256") == sha256
 
 
 def prune_old_versions(s3, bucket, prefix, current_version_dir, keep=2):
@@ -154,115 +159,127 @@ def prune_old_versions(s3, bucket, prefix, current_version_dir, keep=2):
     return to_delete
 
 
+def release_asset(release, name):
+    asset = next((a for a in release["assets"] if a["name"] == name), None)
+    if asset is None:
+        raise RuntimeError(f"{release['tag_name']} has no {name} yet")
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", asset.get("digest") or ""):
+        raise RuntimeError(f"GitHub gives no SHA-256 for {name}")
+    return asset["browser_download_url"], asset["digest"][7:]
+
+
+def latest_release(repo):
+    return json.loads(http_get_bytes(f"https://api.github.com/repos/{repo}/releases/latest"))
+
+
+# Each part returns its manifest section and the version folder to keep. upload(url, key, type, sha256)
+# returns (public URL, size, sha256).
+def sync_launcher(upload):
+    release = latest_release(MAD_REPO)
+    tag = release["tag_name"]
+    exe_name, zip_name = "MaaAutomatesDailies-windows-x64.exe", f"MaaAutomatesDailies-{tag}-windows-x64.zip"
+    (exe_src, exe_digest), (zip_src, zip_digest) = release_asset(release, exe_name), release_asset(release, zip_name)
+    exe_url, exe_size, exe_sha = upload(exe_src, f"public/dl/mad/{tag}/{exe_name}",
+                                        "application/vnd.microsoft.portable-executable", exe_digest)
+    zip_url, zip_size, zip_sha = upload(zip_src, f"public/dl/mad/{tag}/{zip_name}", "application/zip", zip_digest)
+    return {
+        "version": tag.lstrip("v"),
+        "installer_url": exe_url, "installer_size": exe_size, "installer_sha256": exe_sha,
+        "portable_url": zip_url, "portable_size": zip_size, "portable_sha256": zip_sha,
+    }, tag
+
+
+def sync_maa(upload):
+    release = latest_release(MAA_REPO)
+    tag = release["tag_name"]
+    name = f"MAA-{tag}-win-x64.zip"
+    source, digest = release_asset(release, name)
+    url, size, sha = upload(source, f"public/dl/maa/{tag}/{name}", "application/zip", digest)
+    return {"tag": tag, "name": name, "url": url, "size": size, "sha256": sha,
+            "source_url": f"https://github.com/{MAA_REPO}", "license": "AGPL-3.0"}, tag
+
+
+def sync_resources(upload):
+    commit = json.loads(http_get_bytes(f"https://api.github.com/repos/{RES_REPO}/commits/main"))["sha"]
+    meta = json.loads(http_get_bytes(f"https://raw.githubusercontent.com/{RES_REPO}/{commit}/resource/version.json"))
+    # GitHub publishes no digest for source archives, so upload() checks that the ZIP is whole.
+    url, size, sha = upload(f"https://codeload.github.com/{RES_REPO}/zip/{commit}",
+                            f"public/dl/maa-resource/{commit}/MaaResource-{commit}.zip", "application/zip", None)
+    return {"commit": commit, "last_updated": meta["last_updated"], "url": url, "size": size, "sha256": sha,
+            "source_url": f"https://github.com/{RES_REPO}"}, commit
+
+
+PARTS = (("launcher", sync_launcher, "public/dl/mad/"), ("maa", sync_maa, "public/dl/maa/"),
+         ("maa_resource", sync_resources, "public/dl/maa-resource/"))
+
+
+def previous_payload(s3, bucket):
+    try:
+        raw = s3.get_object(Bucket=bucket, Key="public/manifest.json")["Body"].read()
+        return verify_manifest_document(json.loads(raw)) or {}
+    except Exception as exc:
+        print(f"No usable previous manifest: {exc}")
+        return {}
+
+
 def sync_all():
+    """Returns 0 when every part is up to date, else 1."""
     required_env = ("R2_ENDPOINT", "R2_BUCKET", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "MAD_MANIFEST_PRIVATE_KEY")
     missing = [name for name in required_env if not os.environ.get(name, "").strip()]
     if missing:
-        print(f"Mirror sync skipped: missing environment variables {', '.join(missing)}.")
-        return 0
+        print(f"Mirror sync failed: missing environment variables {', '.join(missing)}.")
+        return 1
     bucket = os.environ["R2_BUCKET"]
-    priv_pem = os.environ["MAD_MANIFEST_PRIVATE_KEY"]
     s3 = r2_client()
-
-    # 1. Latest MAD release
-    mad_rel = json.loads(http_get_bytes(f"https://api.github.com/repos/{MAD_REPO}/releases/latest"))
-    mad_tag = mad_rel["tag_name"]
-    mad_ver = mad_tag.lstrip("v")
-    exe_asset = next(a for a in mad_rel["assets"] if a["name"] == "MaaAutomatesDailies-windows-x64.exe")
-    zip_name = f"MaaAutomatesDailies-{mad_tag}-windows-x64.zip"
-    zip_asset = next(a for a in mad_rel["assets"] if a["name"] == zip_name)
-
-    # 2. Latest MAA stable release
-    maa_rel = json.loads(http_get_bytes(f"https://api.github.com/repos/{MAA_REPO}/releases/latest"))
-    maa_tag = maa_rel["tag_name"]
-    maa_name = f"MAA-{maa_tag}-win-x64.zip"
-    maa_asset = next(a for a in maa_rel["assets"] if a["name"] == maa_name)
-
-    # 3. Latest MaaResource commit
-    res_commit = json.loads(http_get_bytes(f"https://api.github.com/repos/{RES_REPO}/commits/main"))["sha"]
-    res_meta = json.loads(http_get_bytes(f"https://raw.githubusercontent.com/{RES_REPO}/{res_commit}/resource/version.json"))
-    res_updated = res_meta["last_updated"]
-    res_name = f"MaaResource-{res_commit}.zip"
-    res_src_url = f"https://codeload.github.com/{RES_REPO}/zip/{res_commit}"
-
+    previous = previous_payload(s3, bucket)
+    payload, keep = {}, {}
     with tempfile.TemporaryDirectory() as tmp:
-        tmp_dir = Path(tmp)
 
-        def ensure_uploaded(src_url, r2_key, content_type, expected_sha=None):
-            local = tmp_dir / Path(r2_key).name
-            size, sha = download_and_hash(src_url, local)
+        def upload(source, key, content_type, expected_sha):
+            local = Path(tmp) / Path(key).name
+            size, sha = download_and_hash(source, local)
             if expected_sha and sha != expected_sha:
-                raise RuntimeError(f"SHA-256 mismatch for {r2_key}: expected {expected_sha}, got {sha}")
-            if not object_exists(s3, bucket, r2_key, size):
-                s3.upload_file(str(local), bucket, r2_key, ExtraArgs={"ContentType": content_type})
-            return size, sha
+                raise RuntimeError(f"SHA-256 mismatch for {key}: expected {expected_sha}, got {sha}")
+            if expected_sha is None:
+                with ZipFile(local) as archive:
+                    if archive.testzip() is not None:
+                        raise RuntimeError(f"Damaged archive from {source}")
+            if not object_matches(s3, bucket, key, sha):
+                s3.upload_file(str(local), bucket, key,
+                               ExtraArgs={"ContentType": content_type, "Metadata": {"sha256": sha}})
+            local.unlink()
+            return f"{MIRROR_BASE}/{key.removeprefix('public/')}", size, sha
 
-        def gh_sha(asset):
-            d = asset.get("digest") or ""
-            return d[7:] if re.fullmatch(r"sha256:[0-9a-f]{64}", d) else None
+        # One part that is not ready, such as a release without its files yet, must not hold back the others.
+        for name, sync, prefix in PARTS:
+            try:
+                payload[name], keep[prefix] = sync(upload)
+            except Exception as exc:
+                print(f"Could not sync {name}, keeping what the mirror has: {type(exc).__name__}: {exc}")
+                if name in previous:
+                    payload[name] = previous[name]
 
-        exe_key = f"public/dl/mad/{mad_tag}/MaaAutomatesDailies-windows-x64.exe"
-        exe_size, exe_sha = ensure_uploaded(
-            exe_asset["browser_download_url"], exe_key, "application/vnd.microsoft.portable-executable", gh_sha(exe_asset)
-        )
-        zip_key = f"public/dl/mad/{mad_tag}/{zip_name}"
-        zip_size, zip_sha = ensure_uploaded(
-            zip_asset["browser_download_url"], zip_key, "application/zip", gh_sha(zip_asset)
-        )
-        maa_key = f"public/dl/maa/{maa_tag}/{maa_name}"
-        maa_size, maa_sha = ensure_uploaded(
-            maa_asset["browser_download_url"], maa_key, "application/zip", gh_sha(maa_asset)
-        )
-        res_key = f"public/dl/maa-resource/{res_commit}/{res_name}"
-        res_size, res_sha = ensure_uploaded(res_src_url, res_key, "application/zip")
-
-    payload = {
-        "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "launcher": {
-            "version": mad_ver,
-            "installer_url": f"{MIRROR_BASE}/{exe_key.removeprefix('public/')}",
-            "installer_size": exe_size,
-            "installer_sha256": exe_sha,
-            "portable_url": f"{MIRROR_BASE}/{zip_key.removeprefix('public/')}",
-            "portable_size": zip_size,
-            "portable_sha256": zip_sha,
-        },
-        "maa": {
-            "tag": maa_tag,
-            "name": maa_name,
-            "url": f"{MIRROR_BASE}/{maa_key.removeprefix('public/')}",
-            "size": maa_size,
-            "sha256": maa_sha,
-            "source_url": f"https://github.com/{MAA_REPO}",
-            "license": "AGPL-3.0",
-        },
-        "maa_resource": {
-            "commit": res_commit,
-            "last_updated": res_updated,
-            "url": f"{MIRROR_BASE}/{res_key.removeprefix('public/')}",
-            "size": res_size,
-            "sha256": res_sha,
-            "source_url": f"https://github.com/{RES_REPO}",
-        },
-    }
-
+    complete = len(keep) == len(PARTS)
+    # The time everything was last in sync: after two days without that, clients ask GitHub first.
+    payload["generated_at"] = (datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") if complete
+                               else previous.get("generated_at", "1970-01-01T00:00:00Z"))
     signed = {
         "payload": payload,
         "key_id": KEY_ID,
-        "signature": sign_payload_rsa4096(payload, priv_pem),
+        "signature": sign_payload_rsa4096(payload, os.environ["MAD_MANIFEST_PRIVATE_KEY"]),
     }
+    if verify_manifest_document(signed) is None:
+        raise RuntimeError("The signing key does not match the public key in mirror_manifest.py")
     s3.put_object(
         Bucket=bucket,
         Key="public/manifest.json",
         Body=json.dumps(signed, ensure_ascii=False, indent=2).encode("utf-8"),
         ContentType="application/json; charset=utf-8",
     )
-    pruned = []
-    pruned.extend(prune_old_versions(s3, bucket, "public/dl/mad/", mad_tag, keep=2))
-    pruned.extend(prune_old_versions(s3, bucket, "public/dl/maa/", maa_tag, keep=2))
-    pruned.extend(prune_old_versions(s3, bucket, "public/dl/maa-resource/", res_commit, keep=2))
-    print(f"Synced manifest for MAD v{mad_ver}, MAA {maa_tag}, MaaResource {res_commit[:8]}; pruned {len(pruned)} old objects.")
-    return 0
+    pruned = [key for prefix, version in keep.items() for key in prune_old_versions(s3, bucket, prefix, version, keep=2)]
+    print(f"Synced {', '.join(f'{prefix}{version}' for prefix, version in keep.items()) or 'nothing'}; "
+          f"pruned {len(pruned)} old objects.")
+    return 0 if complete else 1
 
 
 def main():
@@ -271,9 +288,9 @@ def main():
     args = parser.parse_args()
     if args.keygen:
         generate_keypair()
-    else:
-        sync_all()
+        return 0
+    return sync_all()
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
