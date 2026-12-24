@@ -24,7 +24,7 @@ jobs:
         with:
           python-version: "3.13"
       - name: Install sync dependencies
-        run: python -m pip install --quiet --require-hashes --only-binary :all: -r scripts/sync-requirements.txt
+        run: "python -m pip install --quiet --require-hashes --only-binary :all: -r scripts/sync-requirements.txt"
       - name: Sync official releases to Cloudflare R2 and sign manifest.json
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
