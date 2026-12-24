@@ -33,14 +33,20 @@ def ask(question):
     return ("直接答", [title], text) if title else ("交给原来的助手", [], text)
 
 
+PRACTICE = ("DEV", "TEST", "REAL", "SEALED", "REAL2")  # SEALED has been seen since, so it is practice now.
+
+
 def main():
     sealed = "--sealed" in sys.argv
-    names = ("SEALED", "UNKNOWN_SEALED") if sealed else ("DEV", "TEST", "REAL", "UNKNOWN_DEV", "UNKNOWN_TEST", "UNKNOWN_REAL")
+    names = ("SEALED2", "UNKNOWN_SEALED2") if sealed else PRACTICE + tuple("UNKNOWN_" + name for name in PRACTICE)
     for name in names:
         counts = Counter()
         for case in getattr(questions, name):
-            question = case if isinstance(case, str) else case[0]
+            question, answers = (case, []) if isinstance(case, str) else case
             kind, titles, _ = ask(question)
+            # DEV, TEST and REAL are labelled with sentences of the documents, not with entries.
+            if titles and name not in ("DEV", "TEST", "REAL"):
+                kind += "，对" if set(titles) & set(answers) else "，错"
             counts[kind] += 1
             print(f"{question} → {kind} {' / '.join(titles)}")
         print(f"== {name}: " + "  ".join(f"{k} {n}" for k, n in counts.items()) + "\n")
