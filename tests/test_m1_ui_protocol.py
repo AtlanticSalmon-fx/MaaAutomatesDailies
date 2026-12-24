@@ -9,6 +9,7 @@ from unittest.mock import MagicMock, patch
 import zipfile
 
 import diagnostics
+from tests import windows_stand_ins  # noqa: F401
 import mad_progress
 import run_daily
 from run_history import CST, launcher_status, schedule_info

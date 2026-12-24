@@ -577,8 +577,9 @@ class KnowledgeTests(unittest.TestCase):
 
     def test_commands_never_become_questions(self):
         for text, kind in (("帮我清日常", "run"), ("能帮我清下日常吗", "run"), ("刷1-7用完理智", "run"), ("停", "stop"),
-                           ("暂停", "stop"), ("不要清日常", "reply"), ("明天清日常", "confirm_request"),
-                           ("每天刷1-7", "confirm_request"), ("萨卡兹肉鸽来两局", "run"), ("吃2瓶药刷1-7", "confirm_request")):
+                           ("暂停", "stop"), ("停一下，卡住了", "stop"), ("不要清日常", "reply"), ("明天清日常", "confirm_request"),
+                           ("每天刷1-7", "confirm_request"), ("萨卡兹肉鸽来两局", "run"), ("刷界园", "run"), ("今天日常没跑完吗", "reply"),
+                           ("帮我刷肉鸽，别卡住", "confirm_request"), ("清日常，如果出错了告诉我", "confirm_request"), ("吃2瓶药刷1-7", "confirm_request")):
             with self.subTest(text=text):
                 plain = Session(status=idle_status()).handle({"type": "user", "text": text})
                 asked = self.chat().handle({"type": "user", "text": text})
@@ -586,6 +587,7 @@ class KnowledgeTests(unittest.TestCase):
                 for out in plain + asked:
                     out.pop("id", None)
                 self.assertEqual(plain, asked)
+        self.assertEqual(self.chat(lambda text, s: ("stop", {})).handle({"type": "user", "text": "怎么又卡了，停"})[0]["type"], "stop")
         # The model still gets what is neither a rule nor a usage question.
         self.assertEqual(self.say("讲个笑话", llm=lambda text, s: "好的")["text"], "好的")
         self.assertEqual(self.say("CE-6今天开吗", llm=lambda text, s: "好的")["text"], "好的")

@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+from tests import windows_stand_ins  # noqa: F401
 import daily_notifications as notices
 import login_ticket
 import maa_run

@@ -7,6 +7,7 @@ import types
 import unittest
 from unittest import mock
 
+from tests import windows_stand_ins  # noqa: F401
 import game_update
 import maa_update
 import run_daily
