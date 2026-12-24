@@ -590,6 +590,17 @@ class KnowledgeTests(unittest.TestCase):
         self.assertEqual(self.say("讲个笑话", llm=lambda text, s: "好的")["text"], "好的")
         self.assertEqual(self.say("CE-6今天开吗", llm=lambda text, s: "好的")["text"], "好的")
 
+    def test_the_model_does_not_answer_usage_questions(self):
+        text = "用这个会不会封号"
+        self.assertEqual(self.say(text, llm=lambda text, s: "不会封号，放心。")["text"], session_module.UNKNOWN)
+        self.assertEqual(self.say(text, llm=lambda text, s: llm.OFFLINE)["text"], llm.OFFLINE)
+        self.assertEqual(self.say("能不能看看弄得怎么样了", llm=lambda text, s: ("get_status", {}))["text"], idle_status()()[1])
+
+    def test_a_complaint_about_a_task_does_not_offer_to_start_it(self):
+        for text in ("肉鸽老是选预选", "maa肉鸽问题", "刷肉鸽一直重复探索是为什么"):
+            with self.subTest(text=text):
+                self.assertEqual(self.say(text)["type"], "reply")
+
     def test_missing_documents_do_not_break_the_assistant(self):
         chat = Session(status=idle_status(), guide=faq.Guide(Path("/nonexistent/a/b")))
         self.assertIn("adb", chat.handle({"type": "user", "text": "模拟器连不上怎么办"})[0]["text"])

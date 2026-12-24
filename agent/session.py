@@ -93,6 +93,12 @@ class Session:
                 self.on_wait(dict(THINKING))
             answer = self.llm(text, self)
             if isinstance(answer, str):
+                # The model may turn a sentence into a command, but not answer a usage question:
+                # it has not read the documents.
+                if (self.guide is not None and answer not in SHORTER
+                        and intents.usage_question(text, found) is not None):
+                    items, _ = self.guide.nearest(text)
+                    answer = self.offer(CHOOSE, items) if items else UNKNOWN
                 return [reply(self.missed(answer))]
             tool, args = answer
         else:

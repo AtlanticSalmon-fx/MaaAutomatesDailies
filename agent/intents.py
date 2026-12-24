@@ -97,6 +97,7 @@ SUBJECT = re.compile(r"模拟器|mumu|雷电|蓝叠|adb|maa|mad|启动器|安装
                      r"|杀毒|病毒|运行库|win|系统|窗口|截图|自动运行|自动跑|定时|开机|睡眠|登录|账号|密码|隐私|上传|加速器|网络|手机|电脑", re.I)
 REQUEST = re.compile(r"(?<!会)(?:帮我|给我|替我)|帮忙|麻烦")
 WHY = re.compile(r"为什么|为啥|怎么办|怎么回事|咋")
+COMPLAINT = re.compile(WHY.pattern + r"|老是|总是|怎么解决|求助|求解|问题|闪退")
 
 
 def may_ask(text, found):
@@ -129,6 +130,8 @@ def usage_question(text, found):
     trouble, how = TROUBLE.search(text), HOW.search(text)
     if REQUEST.search(text) and not trouble:
         return None
+    if isinstance(found, Intent) and found.tool in STARTING_TOOLS and COMPLAINT.search(text) and doubt(text):
+        return "yes"  # “肉鸽老是选预选” does not ask for another run.
     if not (trouble or how):
         return "maybe" if found is None and SUBJECT.search(text) else None
     subject = SUBJECT.search(text)
