@@ -26,6 +26,7 @@ HELP = ("我现在会做这几件事：\n"
         "· 生息演算：说“刷2小时生息演算”\n"
         "· 查状态：说“今天日常做完了吗”\n"
         "· 停止：说“停”\n"
+        "· 使用问题：说“模拟器连不上怎么办”“日志在哪”，我去查说明，查不到会直说\n"
         "默认不吃理智药、不碎源石；要用的话请直接说数量，比如“吃2瓶药刷1-7”，我会先让你确认。")
 
 CN_DIGITS = {"零": 0, "〇": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4,
@@ -88,6 +89,41 @@ LATER = re.compile(
     r"|(?:凌晨|早上|上午|中午|下午|晚上)一点|\d{1,2}:\d{2}"
     r"|(?:分钟|小时|钟头)(?:之后|以后|后)|(?:等|到).{1,10}再|(?:[了完]|之后|以后)再(?![来次])")
 QUESTION = re.compile(r"[?]$|(?:吗|(?<!什)么|没|没有|呢)[啊呀]?[?!。]*$|为什么|为啥|怎么|多少|几点|是不是|有没有|要不要|该不该|(.)不\1")
+# Questions about installing and using MAD, for the bundled documents.
+HOW = re.compile(r"怎么|怎样|如何|为什么|为啥|咋|哪[里儿个些]|在哪|什么|多久|多少|几点|会不会|能不能|是不是|有没有|要不要|[吗么呢?]\s*$")
+TROUBLE = re.compile(r"连不上|连接不上|连不了|闪退|崩溃|报错|报毒|出错|错误|失败|打不开|启动不了|黑屏|白屏|卡住|卡死|没反应|不动|识别不"
+                     r"|缺失|缺少|误报|悲报|掉线|掉登录|乱码|打不了|用不了|自己暂停")
+SUBJECT = re.compile(r"模拟器|mumu|雷电|蓝叠|adb|maa|mad|启动器|安装|装|下载|更新|升级|配置|设置|日志|诊断|通知|弹窗|分辨率|端口|权限|管理员"
+                     r"|杀毒|病毒|运行库|win|系统|窗口|截图|自动运行|自动跑|定时|开机|睡眠|登录|账号|密码|隐私|上传|加速器|网络|手机|电脑", re.I)
+REQUEST = re.compile(r"(?<!会)(?:帮我|给我|替我)|帮忙|麻烦")
+WHY = re.compile(r"为什么|为啥|怎么办|怎么回事|咋")
+
+
+def usage_question(text, found):
+    """Is this a question about using MAD? found is what parse() made of it.
+
+    Returns None (no), "maybe" (only if the documents are sure; otherwise what parse() said
+    stands) or "yes" (nothing else handles it).
+    """
+    if isinstance(found, Reply):
+        return None
+    text = clean(text).strip()
+    trouble, how = TROUBLE.search(text), HOW.search(text)
+    if REQUEST.search(text) and not trouble:
+        return None
+    if not (trouble or how):
+        return "maybe" if found is None and SUBJECT.search(text) else None
+    subject = SUBJECT.search(text)
+    if STAGE_IN_TEXT.search(text) and not (trouble or subject):
+        return None  # “CE-6今天开吗” is about the game.
+    if isinstance(found, Intent):
+        if found.tool in ("stop", "get_status"):
+            # A sentence that may mean “stop now” must stop, unless it plainly asks for a reason.
+            return "maybe" if trouble and WHY.search(text) else None
+        return "maybe" if how and doubt(text) else None
+    return "yes" if trouble or subject else "maybe"
+
+
 # Words that carry no meaning of their own next to a task. Anything else left over means the
 # sentence says more than the rules understood.
 FILLER = re.compile(

@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from agent import cli, intents, llm, session as session_module
+from agent import cli, intents, knowledge, llm, session as session_module
 from agent.session import Session
 from agent.stages import StageError, find_stage, normalize_stage
 from agent.tools import Action, ToolError, build_action
@@ -516,7 +516,92 @@ class LlmTests(unittest.TestCase):
         self.assertEqual(replied.handle({"type": "user", "text": "讲个笑话"})[0]["text"], "好的")
 
 
+class KnowledgeTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.library = knowledge.Library()
+
+    def chat(self, ask=None, llm=None):
+        return Session(status=idle_status(), llm=llm, lookup=self.library.lookup, ask=ask)
+
+    def say(self, text, **kwargs):
+        return self.chat(**kwargs).handle({"type": "user", "text": text})[0]
+
+    def test_chunks_keep_their_heading_and_size(self):
+        chunks = knowledge.load()
+        self.assertEqual({c.source for c in chunks}, {"MAD 说明", "MAD 报错说明", "MAA 文档"})
+        self.assertIn("常见问题 › 连接错误 › 重启电脑", {c.title for c in chunks})
+        self.assertFalse([c.title for c in chunks if "从源码运行" in c.title])
+        long = "\n\n".join(["一二三四五六七八九十" * 10] * 9)
+        self.assertEqual([len(p) for p in knowledge.split(long, 400)], [302, 302, 302])
+
+    def test_answers_from_the_documents_with_the_source(self):
+        out = self.say("提示安装文件缺失怎么办")
+        self.assertEqual(out["type"], "reply")
+        self.assertIn("filelist.txt", out["text"])
+        self.assertIn("来源：MAA 文档《常见问题", out["text"])
+
+    def test_says_so_when_the_documents_have_no_answer(self):
+        for text in ("怎么把窗口字体调大", "怎么更新显卡驱动"):
+            with self.subTest(text=text):
+                self.assertEqual(self.say(text)["text"], session_module.UNKNOWN)
+        self.assertTrue(self.say("mumu怎么录屏")["text"].startswith("没查到确切的说明"))
+
+    def test_commands_never_become_questions(self):
+        for text, kind in (("帮我清日常", "run"), ("能帮我清下日常吗", "run"), ("刷1-7用完理智", "run"), ("停", "stop"),
+                           ("不要清日常", "reply"), ("明天清日常", "confirm_request"), ("吃2瓶药刷1-7", "confirm_request")):
+            with self.subTest(text=text):
+                plain = Session(status=idle_status()).handle({"type": "user", "text": text})
+                asked = self.chat().handle({"type": "user", "text": text})
+                self.assertEqual(asked[0]["type"], kind)
+                for out in plain + asked:
+                    out.pop("id", None)
+                self.assertEqual(plain, asked)
+        # The model still gets what is neither a rule nor a usage question.
+        self.assertEqual(self.say("讲个笑话", llm=lambda text, s: "好的")["text"], "好的")
+        self.assertEqual(self.say("CE-6今天开吗", llm=lambda text, s: "好的")["text"], "好的")
+
+    def test_missing_documents_do_not_break_the_assistant(self):
+        chat = Session(status=idle_status(), lookup=knowledge.Library(Path("/nonexistent/a/b")).lookup)
+        self.assertIn("没查到", chat.handle({"type": "user", "text": "模拟器连不上怎么办"})[0]["text"])
+        self.assertEqual(chat.handle({"type": "user", "text": "清日常"})[0]["type"], "run")
+
+    def asker(self, answer=None, error=None):
+        opener = LlmTests.opener(self, answer, error)
+        return llm.make_asker(opener=opener), opener
+
+    def test_the_model_words_the_answer_from_the_passages(self):
+        ask, opener = self.asker({"answer": "先把被删的文件找回来。", "sources": [1]})
+        text = self.say("提示安装文件缺失怎么办", ask=ask)["text"]
+        self.assertTrue(text.startswith("先把被删的文件找回来。\n\n来源：MAA 文档"))
+        body, url, _ = opener.sent[0]
+        self.assertEqual((url, len(body["passages"])), (llm.ASK_ENDPOINT, 3))
+        self.assertLessEqual(max(len(p["text"]) for p in body["passages"]), 600)
+
+    def test_the_model_may_find_no_answer(self):
+        self.assertEqual(self.say("mumu怎么录屏", ask=self.asker({"unknown": True})[0])["text"], session_module.UNKNOWN)
+
+    def test_without_the_model_the_passage_itself_is_shown(self):
+        import urllib.error
+
+        missing = urllib.error.HTTPError(llm.ASK_ENDPOINT, 404, "no such page", {}, None)
+        cases = [self.asker(error=e)[0] for e in (missing, TimeoutError())]
+        # An answer that names no passage, or one that was not sent, is not shown.
+        cases += [self.asker(a)[0] for a in ([], {"answer": "重装"}, {"answer": "重装", "sources": []},
+                                             {"answer": "重装", "sources": [9]}, {"answer": "重装", "sources": [True]})]
+        for ask in cases:
+            self.assertIn("filelist.txt", self.say("提示安装文件缺失怎么办", ask=ask)["text"])
+
+
 class PackagingTests(unittest.TestCase):
+    def test_documents_are_packaged_with_their_licence(self):
+        root = Path(__file__).resolve().parents[1]
+        script = (root / "windows" / "build-release.ps1").read_text(encoding="utf-8")
+        self.assertIn("(Join-Path $project 'knowledge')", script)
+        folder = root / "knowledge" / "maa"
+        self.assertIn("AFFERO", (folder / "LICENSE").read_text(encoding="utf-8"))
+        self.assertEqual({p.stem for p in folder.glob("*.md")} - {"NOTICE"}, set(knowledge.MAA_DOCS))
+
     def test_every_agent_module_is_packaged(self):
         root = Path(__file__).resolve().parents[1]
         script = (root / "windows" / "build-release.ps1").read_text(encoding="utf-8")
