@@ -47,7 +47,7 @@ TIMES = re.compile(NUMBER + r"\s*(?:次|把|遍|轮|回)")
 FIGHT_VERB = re.compile(r"刷|打|肝|跑|搓|作战")
 NO_MEDICINE = re.compile(r"(?:不|别|不要|不用|不能)(?:吃|用|喝)?(?:理智)?药")
 NO_STONE = re.compile(r"(?:不|别|不要|不用|不能)(?:碎|用|吃)?(?:源)?石")
-MEDICINE = re.compile(r"(?:吃|用|喝|嗑)\s*" + NUMBER + r"?\s*(?:瓶|个|支)?\s*(?:理智)?药")
+MEDICINE = re.compile(r"(?:吃|用|喝|嗑|磕)\s*" + NUMBER + r"?\s*(?:瓶|个|支)?\s*(?:理智)?药")
 STONE = re.compile(r"(?:碎|用|吃|砸)\s*" + NUMBER + r"?\s*(?:颗|个|块)?\s*(?:源)?石")
 AWARD = re.compile(r"领(?:取|一下|下|个)?(?:任务)?奖励|领奖|收(?:一下)?邮件|领(?:一下)?邮件"
                    r"|奖励(?:先|都|也|给我|帮我)*(?:领|收)(?![了完过]?[吗没么])")  # “把奖励领了”, “奖励先领掉”
@@ -271,7 +271,7 @@ def parse(text, recent=None):
         else:
             return None
     if DAILY.search(text):
-        return Reply("一次只做一件事：先说“清日常”，完成后再说“刷" + stage + "”。")
+        return Reply("这句我没完全听懂。要连着做，可以说“先清日常，再刷" + stage + "”。")
     if not (FIGHT_VERB.search(text) or UNTIL_EMPTY.search(text) or TIMES.search(text)
             or len(text) <= len(stage) + 2):
         return None
