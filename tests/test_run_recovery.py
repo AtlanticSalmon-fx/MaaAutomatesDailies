@@ -132,6 +132,27 @@ class RunRecoveryTests(unittest.TestCase):
                 pass
         self.assertEqual(len(calls), 3)
 
+    def scheduled(self, codes, **extra):
+        waits = []
+        with patch("sys.argv", ["run_daily.py"]), patch("sys.executable", extra.get("python", "C/pythonw.exe")), \
+                patch.dict("os.environ", {"MAA_LAUNCHER_GUI": extra.get("gui", "")}), \
+                patch.object(run_daily.time, "sleep", side_effect=waits.append), \
+                patch.object(run_daily, "dispatch_launcher_update") as update, \
+                patch.object(run_daily, "game_day", side_effect=extra.get("days", lambda: self.day)), \
+                patch.object(run_daily, "main_daily", side_effect=codes) as attempts:
+            return run_daily.main(installed=True), attempts.call_count, waits, update.call_count
+
+    def test_scheduled_run_tries_again_after_a_failure(self):
+        self.assertEqual(self.scheduled([1, 0]), (0, 2, [900], 1))
+        self.assertEqual(self.scheduled([1, 1, 1]), (1, 3, [900, 900], 1))
+        for code in (0, 3, run_daily.EXIT_ALREADY_RUNNING):
+            self.assertEqual(self.scheduled([code]), (code, 1, [], int(code != run_daily.EXIT_ALREADY_RUNNING)))
+        days = iter(["2026-12-24", "2026-12-25"])
+        self.assertEqual(self.scheduled([1], days=lambda: next(days)), (1, 1, [900], 1))
+        # Started by hand, the player sees the failure and decides.
+        self.assertEqual(self.scheduled([1], gui="1"), (1, 1, [], 0))
+        self.assertEqual(self.scheduled([1], python="C/python.exe"), (1, 1, [], 0))
+
     def test_fights_after_midnight_come_last(self):
         for name in ("013000", "210500", "040100"):
             (self.folder / "fights" / name).mkdir(parents=True)

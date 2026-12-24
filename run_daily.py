@@ -56,6 +56,9 @@ STATE = STATE_DIR
 CST = timezone(timedelta(hours=8))
 LOG = logging.getLogger("maa.daily")
 LOGIN_WAIT_SECONDS = 30 * 60
+# Task Scheduler only restarts a task that could not be launched, not one that exits with an error.
+SCHEDULED_RETRIES = 2
+SCHEDULED_RETRY_SECONDS = 15 * 60
 
 
 def game_day():
@@ -1110,14 +1113,36 @@ def main(*, installed=False):
         return main_fight(args)
     if args.setup_game or args.setup_login:
         return main_setup(args)
+    scheduled = (Path(sys.executable).name.lower() == "pythonw.exe" and not gui_enabled()
+                 and not (args.check or args.resume_login or args.wait_login))
+    if not scheduled:
+        return main_daily(args, installed)
+    code = run_with_retries(args, installed)
+    if installed and code != EXIT_ALREADY_RUNNING:
+        dispatch_launcher_update()
+    return code
+
+
+def run_with_retries(args, installed):
+    """The scheduled run: after a failure, try again twice with 15 minutes in between."""
+    day = game_day()
+    code = main_daily(args, installed)
+    for number in range(1, SCHEDULED_RETRIES + 1):
+        if code != 1:  # Done, waiting for the player to log in, or something else is running.
+            break
+        LOG.info("Trying again in %d minutes (%d of %d).", SCHEDULED_RETRY_SECONDS // 60, number, SCHEDULED_RETRIES)
+        time.sleep(SCHEDULED_RETRY_SECONDS)
+        if game_day() != day:
+            break
+        code = main_daily(args, installed)
+    return code
+
+
+def main_daily(args, installed):
     attempt = DailyAttempt(game_day())
-    check_launcher = False
     try:
         configure_logging(attempt.day)
         with (resume_lease(args.resume_login) if args.resume_login else single_run()):
-            check_launcher = (installed and not args.check and not args.resume_login and not args.wait_login
-                              and Path(sys.executable).name.lower() == "pythonw.exe"
-                              and os.environ.get("MAA_LAUNCHER_GUI") != "1")
             try:
                 if args.resume_login:
                     resume_login(attempt, args.resume_login)
@@ -1167,9 +1192,6 @@ def main(*, installed=False):
         if not args.check:
             notify_once(STATE, attempt, "Failure")
         return 1
-    finally:
-        if check_launcher:
-            dispatch_launcher_update()
     return 0
 
 
