@@ -1,4 +1,4 @@
-"""Per-instance daily history and read-only import of pre-v0.9 run records."""
+"""Per-instance daily history."""
 from datetime import datetime, timedelta, timezone
 import json
 import logging
@@ -56,33 +56,6 @@ def read_json(path):
         return {}
 
 
-def from_log(path):
-    """Old global logs only qualify if one instance has state for that day."""
-    events = []
-    detail = []
-    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
-        stamp = re.match(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d),\d{3} (INFO|WARNING|ERROR) (.*)", line)
-        if stamp:
-            when, level, msg = stamp.groups()
-            when = datetime.fromisoformat(when).astimezone(CST).strftime("%Y-%m-%d %H:%M:%S")
-            if "Checking the official MAA stable release" in msg:
-                events.append((when, "开始检查版本"))
-                detail = []
-            elif level == "ERROR" and "Daily run failed" in msg:
-                stage = re.search(r"during (\w+)", msg)
-                events.append((when, problem(stage[1] if stage else "Tasks", "\n".join(detail))))
-            elif msg.startswith("START "):
-                events.append((when, "开始" + STAGES.get(msg[6:], msg[6:])))
-            elif "需要登录" in msg or "完成首次资源下载和账号登录" in msg:
-                events.append((when, "等待登录"))
-            elif "MuMu connection recovery:" in msg:
-                events.append((when, "连接中断，正在恢复模拟器"))
-            detail.append(msg)
-        elif "player index not found" in line and events:
-            events[-1] = (events[-1][0], "无法找到所选模拟器")
-    return events
-
-
 def day_report(state, instance, day):
     folder = state / "runs" / ("mumu-" + instance) / day
     success = read_json(folder / "success.json")
@@ -97,10 +70,6 @@ def day_report(state, instance, day):
                     events.append((stamp, text))
             except (TypeError, ValueError):
                 continue
-    log = state / "logs" / (day + ".log")
-    if folder.is_dir() and log.is_file() and len(list((state / "runs").glob("mumu-*/" + day))) == 1:
-        cutoff = events[0][0][:19].replace("T", " ") if events else None
-        events = [(s, t) for s, t in from_log(log) if cutoff is None or s < cutoff] + events
     finished = success.get("finished_at")
     skipped = success.get("skipped") if isinstance(success.get("skipped"), dict) else {}
     if finished:
@@ -238,7 +207,8 @@ def fight_results(state, instance, day):
     if not root.is_dir():
         return []
     results = []
-    for folder in sorted(p for p in root.iterdir() if p.is_dir()):
+    # Folders are named HHMMSS and a game day ends at 04:00, so 01:30 comes after 21:05.
+    for folder in sorted((p for p in root.iterdir() if p.is_dir()), key=lambda p: (p.name < "04", p.name)):
         result = read_json(folder / "result.json")
         profile = read_json(folder / "profile.json")
         fight = profile.get("Fight") if isinstance(profile.get("Fight"), dict) else {}
@@ -263,21 +233,23 @@ def fight_results(state, instance, day):
     return results
 
 
-def day_status(state, instance, day):
+def day_status(state, instance, day, *, running=False):
+    """running: a run is active now, so a day without a result yet has not failed."""
     folder = Path(state) / "runs" / ("mumu-" + instance) / day
     success = read_json(folder / "success.json")
     finished = success.get("finished_at")
     if finished:
         hhmm = finished[11:16] if len(finished) >= 16 else ""
+        shut_down = bool(success.get("shutdown_finished_at"))
         skipped = success.get("skipped") if isinstance(success.get("skipped"), dict) else {}
         warning = "；".join(str(v) for v in skipped.values() if v)
         if warning:
             label = f"{day} 完成（作战已跳过，{hhmm}）：{warning}" if hhmm else f"{day} 完成（作战已跳过）：{warning}"
             return {"day": day, "status": "done_partial", "finished_at": hhmm, "label": label,
-                    "warning": warning, "failure_stage": "", "failure_kind": ""}
+                    "warning": warning, "failure_stage": "", "failure_kind": "", "shut_down": shut_down}
         return {"day": day, "status": "done", "finished_at": hhmm,
                 "label": f"{day} 已完成（{hhmm}）" if hhmm else f"{day} 已完成",
-                "warning": "", "failure_stage": "", "failure_kind": ""}
+                "warning": "", "failure_stage": "", "failure_kind": "", "shut_down": shut_down}
     failure = read_json(folder / "last_failure.json")
     if failure.get("stage"):
         kind = failure.get("kind") or "failure"
@@ -299,6 +271,9 @@ def day_status(state, instance, day):
     if "等待登录" in label:
         return {"day": day, "status": "login", "finished_at": "", "label": f"{day} 等待登录",
                 "warning": "", "failure_stage": "Login", "failure_kind": "login"}
+    if running and "暂无运行记录" not in label:
+        return {"day": day, "status": "running", "finished_at": "", "label": f"{day} 正在进行",
+                "warning": "", "failure_stage": "", "failure_kind": ""}
     if "暂无运行记录" not in label:
         return {"day": day, "status": "failed", "finished_at": "", "label": f"{day} 未完成",
                 "warning": "", "failure_stage": "Tasks", "failure_kind": "failure"}
@@ -330,7 +305,8 @@ def launcher_status(state, instance, now, *, sched=None, running=None, config_pa
     if valid_inst:
         inst_str = str(instance)
         # Oldest -> newest (index 0 = 6 days ago, index 6 = today)
-        days = [day_status(state, inst_str, (today - timedelta(days=i)).isoformat()) for i in range(6, -1, -1)]
+        days = [day_status(state, inst_str, (today - timedelta(days=i)).isoformat(), running=is_running and i == 0)
+                for i in range(6, -1, -1)]
         rep = report(state, inst_str, now, sched["status"] if sched.get("registered") else "")
         summary = rep["summary"]
         report_text = rep["report"]
@@ -353,6 +329,7 @@ def launcher_status(state, instance, now, *, sched=None, running=None, config_pa
         "fight_plan": fight_plan,
         "use_expiring_medicine": use_expiring,
         "today_done": today_done,
+        "today_shut_down": today_info.get("shut_down", False),
         "today_finished_at": today_info.get("finished_at", ""),
         "today_warning": today_info.get("warning", ""),
         "needs_attention": needs_attention,

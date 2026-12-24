@@ -34,7 +34,7 @@ $expires = [DateTimeOffset]::Now.AddDays(1)
 $manualFallback = $false
 if ($Kind -eq 'Login') {
     $title = '明日方舟日常需要登录'
-    $body = '请在模拟器中登录明日方舟并进入游戏首页，然后打开启动器，点「立即运行」。'
+    $body = '请在模拟器中登录明日方舟并进入游戏首页，然后打开启动器，点「去登录」。'
     if ($Ticket) {
         $day = [datetime]::MinValue
         if ($Ticket -cnotmatch '\A[0-9a-f]{32}\z' -or $Instance -cnotmatch '\A(?:0|[1-9][0-9]{0,8})\z' -or

@@ -107,7 +107,7 @@ namespace MaaAutomatesDailies
                 modes.Children.Add(GridSeg(new Seg(m[1], m[2], rogue.mode == mode, () => { rogue.mode = mode; Render(); }, true)));
             }
             var runs = LabeledRow("局数", Stepper("局数", "局", () => rogue.runs, v => rogue.runs = Math.Max(1, Math.Min(99, v))),
-                Ui.Lbl("打满这些局就停；一局大约 20–40 分钟"));
+                Ui.Lbl("打满这些局就停，最长跑 12 小时；一局大约 20–40 分钟"));
             page.Children.Add(Ui.CardBox(Ui.Stack(12, Ui.H3("怎么打"), modes, runs)));
 
             var go = new UiButton("开始集成战略", ButtonKind.Primary, false, true, StartRogue) { IsEnabled = CanStart };

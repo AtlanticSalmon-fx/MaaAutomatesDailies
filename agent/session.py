@@ -148,7 +148,7 @@ class Session:
                 return [reply("暂时查不到状态。")]
             return [reply(self.status()[1])]
         if action.tool == "stop":
-            return [{"type": "stop"}, reply("好的，正在停止当前任务。")]
+            return [{"type": "stop"}]  # The window says whether there was something to stop.
         info = self.status()[0] if self.status is not None else {}
         if info.get("error"):
             return [reply(info["error"])]

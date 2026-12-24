@@ -58,6 +58,7 @@ namespace MaaAutomatesDailies
         private bool chatThinking;      // The model is being asked; shows the three dots.
         private bool chatRunPending;    // The run being started now was asked for in the chat.
         private bool lastRunStopped;    // Set by Execute: the last run ended because it was stopped.
+        private bool lastRunNotDone;
         private ChatMessage chatTask;   // The run card that follows the progress right now.
         private const double ChatSheetMaxHeight = 420;
         private ContentControl chatSheetHost;  // Over the bottom of the page, just above the input bar.
@@ -127,7 +128,7 @@ namespace MaaAutomatesDailies
 
         private void ChatBoxKey(object sender, KeyEventArgs e)
         {
-            if (e.Key == Key.Enter) { e.Handled = true; SendChat(); }
+            if (e.Key == Key.Enter) { e.Handled = true; if (!e.IsRepeat) SendChat(); }  // Holding it down must not answer 确定.
             else if (e.Key == Key.Up && chatSent.Count > 0 && (chatBox.Text.Length == 0 || chatRecall >= 0))
             {
                 e.Handled = true;
@@ -344,7 +345,7 @@ namespace MaaAutomatesDailies
             if (m.Kind != "task") return m.Text;
             if (m.State == "run")
                 return m.Text + " · " + (String.IsNullOrEmpty(currentProgressText) ? "正在" + StepNames[m.Step] : currentProgressText);
-            return m.Text + " · " + (m.State == "ok" ? "完成" : m.State == "stop" ? "已停止" : "没做完");
+            return m.Text + " · " + (m.State == "ok" ? "完成" : m.State == "stop" ? "已停止" : m.State == "skip" ? "没开始" : "没做完");
         }
 
         private void UpdateChatChips()
@@ -388,6 +389,7 @@ namespace MaaAutomatesDailies
             Border badge = run ? Badge("进行中", Ui.AccInk, Ui.AccSoft)
                 : m.State == "ok" ? Badge("完成", ChatOkInk, ChatOkBg)
                 : m.State == "stop" ? Badge("已停止", Ui.WarnInk, Ui.WarnBg)
+                : m.State == "skip" ? Badge("没开始", Ui.WarnInk, Ui.WarnBg)
                 : Badge("没做完", Ui.Err, Ui.ErrBg);
             var head = new DockPanel();
             DockPanel.SetDock(badge, Dock.Right);
@@ -437,6 +439,8 @@ namespace MaaAutomatesDailies
                 foot = Ui.Lbl("用时 " + Minutes(m.Ended - m.Time) + (String.IsNullOrEmpty(m.Detail) ? "" : " · " + m.Detail));
             else if (m.State == "stop")
                 foot = Ui.Lbl("停在“" + StepNames[Math.Min(m.Step, StepNames.Length - 1)] + "”，前面做完的都保留了。");
+            else if (m.State == "skip")
+                foot = Ui.Lbl(m.Detail);
             else
                 foot = Ui.Lbl("没做完，详情看首页的状态。");
             return ItemCard(Ui.Stack(8, head, bar, steps, foot), Ui.Line2);
@@ -606,9 +610,9 @@ namespace MaaAutomatesDailies
         private void FinishChatTask(ChatMessage m, bool ok)
         {
             if (chatTask == m) chatTask = null;
-            m.State = ok ? "ok" : lastRunStopped ? "stop" : "fail";
+            m.State = ok ? "ok" : lastRunStopped ? "stop" : lastRunNotDone ? "skip" : "fail";
             m.Ended = DateTime.Now;
-            if (ok)
+            if (ok || lastRunNotDone)
             {
                 string line = (lastResult ?? "").Split('\n')[0].Trim();
                 m.Detail = line.Length > 60 ? line.Substring(0, 60) + "…" : line;
@@ -775,8 +779,12 @@ namespace MaaAutomatesDailies
                     break;
                 case "stop":
                     SetThinking(false);
-                    if (busy) StopRunNow();
-                    else AddChat(false, "现在没有我能停的任务。");
+                    if (busy && activeJob != null)
+                    {
+                        AddChat(false, "好的，正在停止当前任务。");
+                        StopRunNow();
+                    }
+                    else AddChat(false, BackgroundRunning ? "现在是定时自动运行，我停不了它，得等它做完。" : "现在没有在跑的任务。");
                     break;
                 case "run":
                     SetThinking(false);
@@ -809,7 +817,7 @@ namespace MaaAutomatesDailies
             {
                 if (rest.Length == 0) { RunDailyClick(); return; }
                 RememberChatChoice(rest);
-                RunTask(String.IsNullOrEmpty(summary) ? "单次运行" : summary, () => RunOneOff(rest));
+                RunTask(String.IsNullOrEmpty(summary) ? "单次运行" : summary, () => RunOneOff(rest), false, rest.Contains("--confirm-sanity-items"));
             }
             finally { chatRunPending = false; }
         }

@@ -34,7 +34,6 @@ import argparse
 import contextlib
 import dataclasses
 from datetime import datetime, timedelta, timezone
-import hashlib
 import ipaddress
 import json
 import logging
@@ -47,9 +46,9 @@ from daily_notifications import DailyAttempt, clear_resolved, notification_folde
 from login_ticket import issue_ticket, valid_ticket
 from maa_config import (STAGE_PATTERN, STATE_DIR, Settings, apply_fight_plan, effective_profile_digest, load_config,
                         parse_daily_options)
-from maa_run import DeviceConnectionError, needs_official_login
+from maa_run import DeviceConnectionError, needs_official_login, write_text_synced
 from mad_progress import PREFIX as MAD_PREFIX, clear_active_run, emit_error, emit_event, emit_progress, emit_setup_row, gui_enabled
-from run_history import STAGES, problem, record
+from run_history import STAGES, problem, read_json, record
 from maa_update import core_version, ensure_idle
 
 
@@ -65,6 +64,8 @@ def game_day():
 
 # Exit code for "another run holds the lock". Not 2: argparse and early startup errors exit 2.
 EXIT_ALREADY_RUNNING = 75
+# A one-off fight that could not be entered: the stage is closed, locked or has no auto deploy.
+EXIT_NOT_FOUGHT = 76
 
 
 class AlreadyRunning(Exception):
@@ -102,7 +103,9 @@ def file_lock(path, wait_while=None):
 
 
 def single_run():
-    return file_lock(STATE / "run.lock")
+    # The window's status check holds this lock for an instant every few seconds.
+    deadline = time.monotonic() + 3
+    return file_lock(STATE / "run.lock", wait_while=lambda: time.monotonic() < deadline)
 
 
 class CommandError(RuntimeError):
@@ -217,7 +220,7 @@ def run_module(script, arguments, attempt=None, *, note=None):
             if attempt is not None and (message.startswith("MAA daily failed:") or "rate limit exceeded" in message.lower()):
                 attempt.diagnostic = message
             if attempt is not None and script == "maa_run.py":
-                match = re.fullmatch(r"(START|DONE|FAILED|SKIPPED) (StartUp|Fight|Recruit|Infrast|Mall|Visit|Award)(?:: (.*))?", message)
+                match = re.fullmatch(r"(START|DONE|FAILED|SKIPPED) (StartUp|Fight|Recruit|Infrast|Mall|Visit|Award|Roguelike|Reclamation)(?:: (.*))?", message)
                 if match:
                     event, task, detail = match.groups()
                     if event == "START":
@@ -286,7 +289,7 @@ def open_game(adb, serial):
 
 def write_json(path, payload):
     temporary = path.with_suffix(".tmp")
-    temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    write_text_synced(temporary, json.dumps(payload, ensure_ascii=False, indent=2))
     temporary.replace(path)
 
 
@@ -427,8 +430,8 @@ def prepare_device(settings, attempt, check, *, checkpoint=None, start_note="开
             else:
                 LOG.info("Reopening Arknights to refresh its resources (%s).", exc)
                 adb_command(adb, serial, "shell", "am", "force-stop", PACKAGE)
-            if checkpoint is not None and checkpoint.is_file():
-                progress = json.loads(checkpoint.read_text(encoding="utf-8"))
+            progress = read_json(checkpoint) if checkpoint is not None else {}
+            if progress:
                 progress["queue_complete"] = False
                 write_json(checkpoint, progress)
         attempt.stage = "StartUp"
@@ -438,6 +441,28 @@ def prepare_device(settings, attempt, check, *, checkpoint=None, start_note="开
             attempt.stage = "Resolution"
             raise
     return adb, serial, game, recovered
+
+
+def daily_digest(settings, day):
+    """Digest of what the daily routine does with these settings on this game day."""
+    raw_bytes = (ROOT / "daily_tasks.json").read_bytes()
+    tasks, _plan, fallback_stages, modified = apply_fight_plan(
+        json.loads(raw_bytes.decode("utf-8-sig")),
+        configured_plan=settings.fight_plan,
+        use_expiring_medicine=settings.use_expiring_medicine,
+        day=day,
+        daily_options=parse_daily_options(settings),
+    )
+    return effective_profile_digest(raw_bytes, tasks, fallback_stages, modified=modified)
+
+
+def fight_worth_retrying(result, checkpoint, settings, day):
+    """Today's fight was skipped and the player has chosen something else since."""
+    skipped = result.get("skipped")
+    if not isinstance(skipped, dict) or "Fight" not in skipped:
+        return False
+    identity = read_json(checkpoint).get("identity")
+    return isinstance(identity, list) and len(identity) == 3 and identity[2] != daily_digest(settings, day)
 
 
 def run(check, attempt=None, *, profile_digest=None):
@@ -450,13 +475,19 @@ def run(check, attempt=None, *, profile_digest=None):
     folder = STATE / "runs" / f"mumu-{settings.instance}" / day
     folder.mkdir(parents=True, exist_ok=True)
     marker = folder / "success.json"
-    if marker.exists() and not check:
+    checkpoint = folder / "tasks.json"
+    # An unreadable marker counts as absent: the checkpoint still knows what was done.
+    done = read_json(marker)
+    if done and not check and fight_worth_retrying(done, checkpoint, settings, day):
+        LOG.info("The fight was skipped earlier and the settings changed since: trying it again.")
+        marker.unlink()
+        done = {}
+    if done and not check:
         LOG.info("The routine already completed for game day %s.", day)
         clear_failure(STATE, attempt)
         attempt.stage = "Shutdown"
-        finish_shutdown(marker, json.loads(marker.read_text(encoding="utf-8")), settings)
+        finish_shutdown(marker, done, settings)
         return
-    checkpoint = folder / "tasks.json"
     adb, serial, game, recovered = prepare_device(settings, attempt, check, checkpoint=checkpoint)
     args = ["--maa-dir", settings.maa_dir, "--adb", adb, "--serial", serial,
             "--client-type", "Official", "--checkpoint", checkpoint, "--parent-pid", str(os.getpid()),
@@ -522,12 +553,16 @@ ROGUE_THEMES = {"Phantom": "傀影与猩红孤钻", "Mizuki": "水月与深蓝�
                 "Sarkaz": "萨卡兹的无终奇语", "JieGarden": "岁的界园志异", "BlackFlow": "黑流树海"}
 ROGUE_MODES = {0: "刷等级", 1: "刷源石锭", 4: "凹开局"}
 MAX_ROGUE_RUNS = 99
-ROGUE_TIMEOUT_MINUTES = 720
+ROGUE_LIMIT_MINUTES = 720  # Many runs can take days: stop after this long, as a normal finish.
 RECLAIM_MODES = {0: "进出关卡刷点数", 1: "做道具刷点数"}
 RECLAIM_MINUTES = (60, 120, 240)
 
 
-class SanityItemsNotConfirmed(ValueError):
+class InvalidRequest(ValueError):
+    """What was asked for cannot be run: an unknown stage, theme or amount."""
+
+
+class SanityItemsNotConfirmed(InvalidRequest):
     """Raised when a one-off fight asks for Originite Prime or potions without confirmation."""
 
 
@@ -543,12 +578,12 @@ def fight_profile(stage, times=None, *, medicine=0, stone=0, use_expiring_medici
     if stage == "LAST":
         stage = ""  # MAA's empty stage: whatever the game last fought.
     elif not FIGHT_STAGE_PATTERN.fullmatch(stage):
-        raise ValueError(f"无法识别的关卡名：{stage or '（空）'}")
+        raise InvalidRequest(f"无法识别的关卡名：{stage or '（空）'}")
     if times is not None and not (isinstance(times, int) and 1 <= times <= MAX_FIGHT_TIMES):
-        raise ValueError(f"作战次数需在 1 到 {MAX_FIGHT_TIMES} 之间")
+        raise InvalidRequest(f"作战次数需在 1 到 {MAX_FIGHT_TIMES} 之间")
     for label, value in (("理智药", medicine), ("源石", stone)):
         if not (isinstance(value, int) and 0 <= value <= MAX_SANITY_ITEMS):
-            raise ValueError(f"{label}数量需在 0 到 {MAX_SANITY_ITEMS} 之间")
+            raise InvalidRequest(f"{label}数量需在 0 到 {MAX_SANITY_ITEMS} 之间")
     if (medicine or stone) and not allow_sanity_items:
         raise SanityItemsNotConfirmed("使用理智药或源石需要先确认。")
     fight = {"stage": stage, "medicine": medicine, "stone": stone,
@@ -565,11 +600,11 @@ def fight_profile(stage, times=None, *, medicine=0, stone=0, use_expiring_medici
 def rogue_profile(theme, mode, runs):
     """StartUp + Roguelike with MAA's default squad, roles and core operator."""
     if theme not in ROGUE_THEMES:
-        raise ValueError(f"无法识别的集成战略主题：{theme}")
+        raise InvalidRequest(f"无法识别的集成战略主题：{theme}")
     if mode not in ROGUE_MODES:
-        raise ValueError(f"无法识别的集成战略玩法：{mode}")
+        raise InvalidRequest(f"无法识别的集成战略玩法：{mode}")
     if not (isinstance(runs, int) and 1 <= runs <= MAX_ROGUE_RUNS):
-        raise ValueError(f"局数需在 1 到 {MAX_ROGUE_RUNS} 之间")
+        raise InvalidRequest(f"局数需在 1 到 {MAX_ROGUE_RUNS} 之间")
     rogue = {"theme": theme, "mode": mode, "starts_count": runs, "investment_enabled": True}
     if mode == 1:
         rogue["stop_when_investment_full"] = True  # Ingots beyond the cap are wasted.
@@ -579,7 +614,7 @@ def rogue_profile(theme, mode, runs):
 def reclaim_profile(mode):
     """StartUp + Reclamation on 沙洲遗闻, the theme MAA still farms points on."""
     if mode not in RECLAIM_MODES:
-        raise ValueError(f"无法识别的生息演算玩法：{mode}")
+        raise InvalidRequest(f"无法识别的生息演算玩法：{mode}")
     reclaim = {"theme": "Tales", "mode": mode}
     if mode == 1:
         reclaim["tools_to_craft"] = ["荧光棒"]
@@ -644,10 +679,11 @@ def run_rogue(theme, mode, runs, attempt=None):
     profile = rogue_profile(theme, mode, runs)
     attempt.settings = attempt.settings or load_config()
     label = f"集成战略 {ROGUE_THEMES[theme]} · {ROGUE_MODES[mode]} · {runs} 局"
-    run_oneoff(profile, "开始" + label, "正在打" + label, attempt, timeout_minutes=ROGUE_TIMEOUT_MINUTES)
+    run_oneoff(profile, "开始" + label, "正在打" + label, attempt,
+               timeout_minutes=ROGUE_LIMIT_MINUTES + 30, time_limit_minutes=ROGUE_LIMIT_MINUTES)
     write_json(attempt.fight_folder / "result.json", {"rogue": theme, "mode": mode, "runs": runs,
                                                        "finished_at": datetime.now(CST).isoformat()})
-    fight_note(attempt.fight_folder, label + " 打完了")
+    fight_note(attempt.fight_folder, label + " 打完了（或打满 12 小时）")
     return {"rogue": theme, "mode": mode, "runs": runs}
 
 
@@ -657,7 +693,7 @@ def run_reclaim(mode, minutes, attempt=None):
         attempt = DailyAttempt(game_day())
     profile = reclaim_profile(mode)
     if minutes not in RECLAIM_MINUTES:
-        raise ValueError("时长只能选 1、2 或 4 小时")
+        raise InvalidRequest("时长只能选 1、2 或 4 小时")
     attempt.settings = attempt.settings or load_config()
     label = f"生息演算 · {RECLAIM_MODES[mode]} · {minutes // 60} 小时"
     run_oneoff(profile, "开始" + label, "正在刷" + label, attempt,
@@ -775,16 +811,7 @@ def resume_login(attempt, reminder):
         if time.monotonic() >= deadline:
             break
         if consecutive == 2:
-            raw_bytes = (ROOT / "daily_tasks.json").read_bytes()
-            raw_tasks = json.loads(raw_bytes.decode("utf-8-sig"))
-            effective_tasks, _plan, fallback_stages, modified = apply_fight_plan(
-                raw_tasks,
-                configured_plan=settings.fight_plan,
-                use_expiring_medicine=settings.use_expiring_medicine,
-                day=attempt.day,
-                daily_options=parse_daily_options(settings),
-            )
-            digest = effective_profile_digest(raw_bytes, effective_tasks, fallback_stages, modified=modified)
+            digest = daily_digest(settings, attempt.day)
             if reminder_settings(*reminder) != settings:
                 raise InactiveLoginReminder("The login reminder expired before the daily routine resumed.")
             LOG.info("Confirmed the home screen. Resuming the daily queue for %s.", attempt.day)
@@ -850,6 +877,8 @@ def wait_login(attempt, probe_file=None):
                 return
             wait_seconds = min(1.5, max(0.0, deadline - time.monotonic()))
         else:
+            # After a match the window says it is confirming; tell it that this did not hold.
+            manual = manual or consecutive > 0
             consecutive = 0
             if manual:
                 emit_event({"event": "login_probe", "matched": False, "consecutive": 0, "manual": True})
@@ -1018,11 +1047,13 @@ def main_fight(args):
                 elif args.reclaim is not None:
                     run_reclaim(args.reclaim, args.minutes, attempt)
                 else:
-                    run_fight(args.fight, args.times, medicine=args.medicine, stone=args.stone,
-                              allow_sanity_items=args.confirm_sanity_items, attempt=attempt)
+                    result = run_fight(args.fight, args.times, medicine=args.medicine, stone=args.stone,
+                                       allow_sanity_items=args.confirm_sanity_items, attempt=attempt)
+                    if result["skipped"]:
+                        return EXIT_NOT_FOUGHT
             except Exception as exc:
                 login = isinstance(exc, LoginRequired)
-                if isinstance(exc, ValueError):
+                if isinstance(exc, InvalidRequest):
                     LOG.error("%s", exc)
                     emit_error("Fight", kind="invalid")
                     return 1

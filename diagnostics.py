@@ -50,7 +50,8 @@ def sanitize_text(text, *, username=None, home=None):
             result = pattern.sub(r"\1<user>", result)
         else:
             result = pattern.sub("<user>", result)
-    return result
+    # Whatever name is left there, such as the short form ZHANGS~1.
+    return re.sub(r"([\\/]Users[\\/]{1,2})[^\\/\"'\s,;:<>|]+", r"\1<user>", result, flags=re.IGNORECASE)
 
 
 def export_diagnostics(output_dir=None, *, state_dir=None, app_dir=None, launcher_version="0.10.0",

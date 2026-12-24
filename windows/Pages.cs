@@ -245,7 +245,7 @@ namespace MaaAutomatesDailies
                 buttons.Children.Add(new UiButton("问题反馈", ButtonKind.Normal, false, false, OpenFeedbackPage) { Margin = new Thickness(0, 0, 10, 8) });
                 buttons.Children.Add(new UiButton(logOpen ? "收起运行日志" : "运行日志", ButtonKind.Normal, false, false,
                     () => { logOpen = !logOpen; Render(); }) { Margin = new Thickness(0, 0, 10, 8) });
-                var failedBody = Ui.Stack(12, Ui.Tag("没清完", Ui.Err), Ui.H2(msg.title), Ui.Sub(msg.advice));
+                var failedBody = Ui.Stack(12, Ui.Tag(failureFromLastRun ? "没做完" : "没清完", Ui.Err), Ui.H2(msg.title), Ui.Sub(msg.advice));
                 if (!String.IsNullOrEmpty(sessionFailureDetail)) failedBody.Children.Add(Ui.Text(sessionFailureDetail, 13, Ui.Ink3));
                 failedBody.Children.Add(buttons);
                 return Ui.CardBox(failedBody, "err");
@@ -261,7 +261,7 @@ namespace MaaAutomatesDailies
                 string warning = latestStatus.today_warning;
                 var body = Ui.Stack(6, Ui.Tag("已完成" + (String.IsNullOrEmpty(at) ? "" : " · " + at), Ui.Acc),
                     Ui.Text("今天的日常清完了", 24, Ui.Ink, true),
-                    Ui.Sub(String.IsNullOrEmpty(warning) ? "模拟器已关闭。" : "作战跳过了：" + warning));
+                    Ui.Sub(String.IsNullOrEmpty(warning) ? latestStatus.today_shut_down ? "模拟器已关闭。" : "模拟器可能还开着，需要的话手动关一下。" : "作战跳过了：" + warning));
                 return WideCard(body, new UiButton("再刷点图", ButtonKind.Normal, false, false, () => Go("fight")));
             }
             var names = DailyTasks.Where(t => TaskOn(t[0])).Select(t => t[1]).ToArray();
@@ -688,7 +688,7 @@ namespace MaaAutomatesDailies
             if (fightMedicine > 0 || fightStone > 0)
                 args.AddRange(new[] { "--medicine", fightMedicine.ToString(CultureInfo.InvariantCulture),
                     "--stone", fightStone.ToString(CultureInfo.InvariantCulture), "--confirm-sanity-items" });
-            RunTask("刷 " + FightTitle(), () => RunOneOff(args.ToArray()));
+            RunTask("刷 " + FightTitle(), () => RunOneOff(args.ToArray()), false, args.Contains("--confirm-sanity-items"));
         }
 
         private void SetDailyTargetClick()
@@ -784,6 +784,9 @@ namespace MaaAutomatesDailies
                     break;
                 case "login":
                     word = "等登录"; color = Ui.Warn; detail = "在等你登录游戏";
+                    break;
+                case "running":
+                    word = "进行中"; color = Ui.Acc; detail = "正在运行";
                     break;
                 case "failed":
                     word = "没清完"; color = Ui.Err; detail = "卡在了一步，可以在首页重试";

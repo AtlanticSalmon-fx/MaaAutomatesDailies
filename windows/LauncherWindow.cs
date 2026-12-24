@@ -60,6 +60,7 @@ namespace MaaAutomatesDailies
         private string sessionFailureDetail;
         // run_daily.py exits 75 when another run holds the lock (2 is argparse / startup errors).
         private const int AlreadyRunningExit = 75;
+        private const int NotFoughtExit = 76;
         private string sessionFailureKind;
         private string failureActionMode = "retry";
         private bool waitingForLogin;
@@ -76,6 +77,10 @@ namespace MaaAutomatesDailies
         private string runTitle = "";
         private bool stopping;
         private string lastRunTitle;
+        private bool lastRunSpends;  // Uses 理智药 or 源石.
+        private bool failureFromLastRun;  // The failure on screen came from lastRun, not from the daily routine.
+        private bool runningLastRun;
+        private int configSaves;  // Counts them, to tell a status read before a save.
         private Func<Task<string>> lastRun;
         private int? chosenInstance;
         private string chosenInstall;
@@ -376,8 +381,11 @@ namespace MaaAutomatesDailies
             }
             if (failureActionMode == "fix_resolution")
             {
+                bool oneOff = failureFromLastRun && lastRun != null;
+                if (oneOff && !ConfirmSpendAgain()) return;
                 ClearFailure();
-                await Execute("修复模拟器分辨率", () => FixResolutionAndRun(), true);
+                if (oneOff) await ExecuteLastRun(() => FixResolutionAndRun(lastRun));
+                else await Execute("修复模拟器分辨率", () => FixResolutionAndRun(ExecuteDailyLoop), true);
                 return;
             }
             await Retry();
@@ -388,9 +396,10 @@ namespace MaaAutomatesDailies
             sessionFailureStage = null;
             sessionFailureKind = null;
             sessionFailureDetail = null;
+            failureFromLastRun = false;
         }
 
-        // Run the last thing the player started again; after a restart that is the daily routine.
+        // Run what failed again: the one-off run the player started, otherwise the daily routine.
         private async Task Retry()
         {
             if (!File.Exists(ConfigPath))
@@ -398,9 +407,29 @@ namespace MaaAutomatesDailies
                 RestartGuide();
                 return;
             }
+            if (!failureFromLastRun || lastRun == null)
+            {
+                ClearFailure();
+                await Execute("清日常", () => RunDailyNow(), true);
+                return;
+            }
+            if (!ConfirmSpendAgain()) return;
             ClearFailure();
-            if (lastRun != null) await Execute(lastRunTitle, lastRun, true);
-            else await Execute("清日常", () => RunDailyNow(), true);
+            await ExecuteLastRun(lastRun);
+        }
+
+        // 理智药 and 源石 are only used after a 确定, and the failed run may have used some already.
+        private bool ConfirmSpendAgain()
+        {
+            return !lastRunSpends || TacticalDialog.Confirm(this, "确认消耗",
+                "上一次可能已经用掉了一部分理智药或源石。重试会按原来的数量重新算，用掉就退不回来。确定吗？", "确定，再刷一次", "取消");
+        }
+
+        private async Task<bool> ExecuteLastRun(Func<Task<string>> action)
+        {
+            runningLastRun = true;
+            try { return await Execute(lastRunTitle, action, true); }
+            finally { runningLastRun = false; }
         }
 
         // ---- Buttons on the pages (async void is fine here: Execute catches and reports failures) ----
@@ -412,20 +441,21 @@ namespace MaaAutomatesDailies
         private void RunDailyClick()
         {
             if (!File.Exists(ConfigPath)) { RestartGuide(); return; }
-            RunTask("清日常", () => RunDailyNow());
+            RunTask("清日常", () => RunDailyNow(), true);
         }
 
-        private async void RunTask(string title, Func<Task<string>> action)
+        private async void RunTask(string title, Func<Task<string>> action, bool daily = false, bool spends = false)
         {
             ShowNotice(null, null);
             ClearFailure();
             lastRunTitle = title;
-            lastRun = action;
+            lastRun = daily ? null : action;
+            lastRunSpends = spends;
             currentPage = "home";
             bool fromChat = chatRunPending;  // Read before the first await.
             // Runs asked for in the chat always get a run card there, even if it is collapsed meanwhile.
             var card = chatOpen || fromChat ? StartChatTask(title) : null;
-            bool ok = await Execute(title, action, true);
+            bool ok = daily ? await Execute(title, action, true) : await ExecuteLastRun(action);
             if (card != null && !closing) FinishChatTask(card, ok);
         }
 
@@ -510,14 +540,14 @@ namespace MaaAutomatesDailies
             catch (CommandFailed ex)
             {
                 if (closing || stopping) throw;
-                if (ex.ExitCode == AlreadyRunningExit) return "已有任务正在运行，等它结束再试。";
+                if (ex.ExitCode == AlreadyRunningExit) throw new NotDone("已有任务正在运行，等它结束再试。");
+                if (ex.ExitCode == NotFoughtExit) throw new NotDone("没有打成：这个关卡可能没开放、没解锁，或者不能代理指挥。换一关试试。");
                 if (ex.ExitCode != 3) throw;
                 needsLogin = true;
             }
             // C# 5: no await inside catch.
             if (needsLogin) await OpenEmulatorWindow();
-            ShowNotice("游戏要先登录：请在模拟器里登录并进到首页，再点一次。", "warn");
-            return "等待登录游戏。";
+            throw new NotDone("游戏要先登录：请在模拟器里登录并进到首页，再点一次。");
         }
 
         private async Task OpenEmulatorWindow()
@@ -613,6 +643,7 @@ namespace MaaAutomatesDailies
             if (closing || readingHistory) return;
             int? index = CurrentIndex() ?? chosenInstance;
             readingHistory = true;
+            int saves = configSaves;
             try
             {
                 string instArg = index.HasValue ? (" " + index.Value.ToString(CultureInfo.InvariantCulture)) : "";
@@ -632,16 +663,16 @@ namespace MaaAutomatesDailies
                 var parsed = json.Deserialize<LauncherStatus>(data);
                 if (parsed == null) return;
                 latestStatus = parsed;
-                if (!String.IsNullOrWhiteSpace(parsed.fight_plan))
+                // Settings saved while this was being read are newer than what it says.
+                if (saves == configSaves && !String.IsNullOrWhiteSpace(parsed.fight_plan))
                 {
                     fightPlan = NormalizeFightPlan(parsed.fight_plan);
                     useExpiringMedicine = parsed.use_expiring_medicine;
                 }
-                if (parsed.today_done)
-                {
-                    sessionFailureStage = null;
-                    sessionFailureKind = null;
-                }
+                // Today's routine is done now, so its earlier failure is over. Other failures stay on screen.
+                if (parsed.today_done && !failureFromLastRun &&
+                    (parsed.today_shut_down || !String.Equals(sessionFailureStage, "Shutdown", StringComparison.OrdinalIgnoreCase)))
+                    ClearFailure();
                 if (!index.HasValue || String.IsNullOrEmpty(parsed.summary))
                 {
                     historyReport = "";
@@ -697,7 +728,7 @@ namespace MaaAutomatesDailies
                     StartUpdateCheck();
                     return;
                 }
-                if (!updateReady || busy || waitingForMumu || waitingForLogin || setupChatActive || !IsEnabled ||
+                if (!updateReady || busy || BackgroundRunning || waitingForMumu || waitingForLogin || setupChatActive || !IsEnabled ||
                     (currentPage == "advanced" && IsKeyboardFocusWithin) ||
                     (DateTime.UtcNow - lastInputUtc).TotalSeconds < 60 || !SettingsValues().SequenceEqual(savedSettings)) return;
 
@@ -886,7 +917,7 @@ namespace MaaAutomatesDailies
                 wake_to_run = (scheduleMode == "daily" && wakeToRun),
                 logon_prompt_dismissed = logonPromptDismissed,
                 fight_plan = NormalizeFightPlan(fightPlan),
-                use_expiring_medicine = (NormalizeFightPlan(fightPlan) != "custom" && useExpiringMedicine),
+                use_expiring_medicine = useExpiringMedicine,
                 daily = daily,
                 rogue = rogue,
                 reclaim = reclaim
@@ -900,6 +931,7 @@ namespace MaaAutomatesDailies
                 else File.Move(temp, ConfigPath);
                 RememberInstance(cfg.instance);
                 if (updateTimer != null) savedSettings = SettingsValues();
+                configSaves++;
             }
             finally { if (File.Exists(temp)) File.Delete(temp); }
         }
@@ -941,7 +973,7 @@ namespace MaaAutomatesDailies
             if (promptUser)
             {
                 bool ok = TacticalDialog.Confirm(this, "调整模拟器分辨率",
-                    "需要把这个模拟器的分辨率改成 1920×1080 才能识别游戏画面，不影响游戏数据。要现在帮你改吗？",
+                    "需要把这个模拟器的分辨率改成 1920×1080 才能识别游戏画面。模拟器开着的话会重启一次，不影响游戏数据。要现在帮你改吗？",
                     "现在修改", "暂不修改");
                 if (!ok)
                 {
@@ -961,14 +993,12 @@ namespace MaaAutomatesDailies
             }
         }
 
-        private async Task<string> FixResolutionAndRun()
+        // Fixes the resolution, then goes on with what it had stopped.
+        private async Task<string> FixResolutionAndRun(Func<Task<string>> then)
         {
             await EnsureEmulatorResolution(false);
-            if (latestStatus == null || !latestStatus.schedule_enabled)
-                await Schedule();
-            else
-                SaveConfig();
-            return await ExecuteDailyLoop();
+            SaveConfig();
+            return await then();
         }
 
         private async Task<string> RunDailyNow()
@@ -999,7 +1029,7 @@ namespace MaaAutomatesDailies
             catch (CommandFailed ex)
             {
                 if (closing) throw;
-                if (ex.ExitCode == AlreadyRunningExit) return "已有日常正在运行。";
+                if (ex.ExitCode == AlreadyRunningExit) throw new NotDone("已有任务正在运行，等它结束再试。");
                 if (ex.ExitCode == 3)
                 {
                     lastErrorStage = "Login";
@@ -1035,7 +1065,7 @@ namespace MaaAutomatesDailies
             catch (CommandFailed ex)
             {
                 if (closing) throw;
-                if (ex.ExitCode == AlreadyRunningExit) return "已有日常正在运行。";
+                if (ex.ExitCode == AlreadyRunningExit) throw new NotDone("已有任务正在运行，等它结束再试。");
                 if (ex.ExitCode == 3) needsLogin = true;
                 else throw;
             }
@@ -1127,7 +1157,8 @@ namespace MaaAutomatesDailies
                 try
                 {
                     string result = await Task.Run(() => RunCommand(exe, args, jsonResult, job, () => exited = true, scheduleTime, schedMode, wake));
-                    if (closing) throw new OperationCanceledException();
+                    // A stopped process tree can still end with exit code 0.
+                    if (closing || stopping) throw new OperationCanceledException();
                     return result;
                 }
                 finally
@@ -1228,6 +1259,7 @@ namespace MaaAutomatesDailies
             lastErrorStage = null;
             lastErrorKind = null;
             lastRunStopped = false;
+            lastRunNotDone = false;
             if (showProgressView) SetProgress("maa", "正在准备…");
             RefreshHomeView();
             Append(active);
@@ -1251,10 +1283,17 @@ namespace MaaAutomatesDailies
                     lastResult = "已停止。";
                     ShowNotice("已停止。模拟器还开着，需要的话可以手动关掉。", "ok");
                 }
+                else if (ex is NotDone)
+                {
+                    lastRunNotDone = true;
+                    lastResult = ex.Message;
+                    ShowNotice(ex.Message, "warn");
+                }
                 else if (showProgressView || setupChatActive)
                 {
                     sessionFailureStage = ClassifyFailure(ex);
                     sessionFailureDetail = FailureDetail(ex);
+                    failureFromLastRun = runningLastRun;
                     sessionFailureKind = String.IsNullOrEmpty(lastErrorKind) ? "failure" : lastErrorKind;
                 }
             }
@@ -1262,6 +1301,12 @@ namespace MaaAutomatesDailies
             {
                 busy = false;
                 stopping = false;
+                // Ours has ended; until the next status check nothing says that another one is active.
+                if (progressVisible && latestStatus != null)
+                {
+                    latestStatus.running = false;
+                    statusSignature = null;
+                }
                 progressVisible = false;
                 lastInputUtc = DateTime.UtcNow;
                 if (!closing) RefreshHomeView();
@@ -1343,7 +1388,7 @@ namespace MaaAutomatesDailies
             if (busy && !closing)
             {
                 bool abort = TacticalDialog.Confirm(this, "确认关闭",
-                    "日常还在进行中，关闭会中断本次运行。", "中断并关闭", "继续运行", true);
+                    setupChatActive ? "首次设置还没做完，关闭会中断它，下次打开时接着做。" : "「" + RunTitle() + "」还没结束，关闭会中断它。", "中断并关闭", "继续运行", true);
                 if (!abort)
                 {
                     e.Cancel = true;
@@ -1500,6 +1545,7 @@ namespace MaaAutomatesDailies
             // Home states
             win.currentPage = "home";
             win.latestStatus.today_done = true;
+            win.latestStatus.today_shut_down = true;
             win.latestStatus.today_finished_at = "12:42";
             RenderOffscreen(win, "home-done", 1040, 720);
             win.latestStatus.today_done = false;
@@ -1605,6 +1651,7 @@ namespace MaaAutomatesDailies
             win.chosenInstance = 0;
             win.rogue.used = true;
             win.latestStatus.today_done = true;
+            win.latestStatus.today_shut_down = true;
             win.latestStatus.today_finished_at = "12:42";
             win.latestStatus.days[6] = new DayEntry { day = "2026-12-07", status = "done", finished_at = "12:42", label = "已完成" };
             win.currentPage = "home";

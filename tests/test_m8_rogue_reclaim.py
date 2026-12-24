@@ -44,12 +44,12 @@ class RunnerTests(unittest.TestCase):
         self.folder = Path(tmp.name)
         self.attempt = types.SimpleNamespace(settings=object(), fight_folder=self.folder)
 
-    def test_rogue_runs_without_a_time_limit(self):
+    def test_rogue_ends_normally_after_twelve_hours(self):
         with patch.object(run_daily, "run_oneoff", return_value={}) as oneoff:
             run_daily.run_rogue("JieGarden", 1, 10, self.attempt)
         profile = oneoff.call_args.args[0]
         self.assertEqual(profile["Roguelike"]["starts_count"], 10)
-        self.assertEqual(oneoff.call_args.kwargs, {"timeout_minutes": run_daily.ROGUE_TIMEOUT_MINUTES})
+        self.assertEqual(oneoff.call_args.kwargs, {"timeout_minutes": 750, "time_limit_minutes": 720})
         result = json.loads((self.folder / "result.json").read_text(encoding="utf-8"))
         self.assertEqual((result["rogue"], result["mode"], result["runs"]), ("JieGarden", 1, 10))
         self.assertIn("打完了", (self.folder / "history.jsonl").read_text(encoding="utf-8"))

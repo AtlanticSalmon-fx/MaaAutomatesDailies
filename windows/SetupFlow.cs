@@ -19,6 +19,7 @@ namespace MaaAutomatesDailies
         private bool setupGuideOffered;
         private StatusCard setupCard;
         private string setupInstanceName = "";
+        private bool runAfterSetup;
 
         // Written when the guide starts and removed when it ends, so a guide left halfway resumes.
         private string GuidePendingPath { get { return System.IO.Path.Combine(AppFolder, ".setup-guide-pending"); } }
@@ -39,9 +40,12 @@ namespace MaaAutomatesDailies
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
             RefreshHomeView();
+            runAfterSetup = false;
             await Execute("首次设置", GuidedSetup, false);
             setupChatActive = false;
-            if (!closing) RefreshHomeView();
+            if (closing) return;
+            RefreshHomeView();
+            if (runAfterSetup) RunDailyClick();  // A run of its own, with the progress card and 停止.
         }
 
         private static string Reason(Exception ex)
@@ -122,7 +126,11 @@ namespace MaaAutomatesDailies
                 dailyTimePicker.TimeString = "08:00";
             }
             else scheduleMode = "logon";
-            if (sched == "off") SaveConfig();
+            if (sched == "off")
+            {
+                SaveConfig();
+                await Unschedule();  // The guide can be run again while a schedule exists.
+            }
             else await Schedule();
 
             string when = sched == "logon" ? "每次开机 5 分钟后" : sched == "daily" ? "每天 08:00" : "你点“立即清日常”时";
@@ -137,7 +145,7 @@ namespace MaaAutomatesDailies
             catch (UnauthorizedAccessException) { }
             setupChatActive = false;
             RefreshHomeView();
-            if (now == "run") return await ExecuteDailyLoop();
+            runAfterSetup = now == "run";
             return "首次设置完成。";
         }
 
