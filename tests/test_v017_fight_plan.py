@@ -308,6 +308,42 @@ class FakeMaaCoreFallbackAndCheckpointTests(unittest.TestCase):
         self.assertNotIn("skipped", saved)
         self.assertNotEqual(saved["identity"][2], "0" * 64)
 
+    CUSTOM = {**FACTORY_TASKS, "Fight": {"stage": "CE-6", "medicine": 5, "stone": 3}}
+
+    def test_resumed_fight_does_not_spend_the_chosen_items_twice(self):
+        seen = []
+
+        def fails_in_battle(_i, name, params):
+            if name == "Fight":
+                seen.append((params["medicine"], params["stone"]))
+                return "nothing reported"
+            return "ok"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            kept = Path(tmp) / "tasks.json"
+            with self.assertRaises(RuntimeError):
+                self._run_with_fake_asst(fails_in_battle, fight_plan="custom", tasks=self.CUSTOM, checkpoint=kept)
+            first = json.loads(kept.read_text(encoding="utf-8"))
+        self.assertTrue(first["items_used"])
+        runs, _emitted, saved = self._run_with_fake_asst(
+            lambda _i, _n, _p: "ok", fight_plan="custom", tasks=self.CUSTOM, initial_checkpoint=first)
+        self.assertEqual(seen, [(5, 3)])
+        fight = dict(runs[0])["Fight"]
+        self.assertEqual((fight["stage"], fight["medicine"], fight["stone"]), ("CE-6", 0, 0))
+        self.assertIn("Fight", saved["completed"])
+
+    def test_unreadable_checkpoint_starts_over_without_items(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for content in ("", "\0" * 40, "[]"):
+                with self.subTest(content=content[:3]):
+                    broken = Path(tmp) / "tasks.json"
+                    broken.write_text(content, encoding="utf-8")
+                    runs, _emitted, _saved = self._run_with_fake_asst(
+                        lambda _i, _n, _p: "ok", fight_plan="custom", tasks=self.CUSTOM, checkpoint=broken)
+                    self.assertEqual(len(runs[0]), len(self.CUSTOM))
+                    self.assertEqual(dict(runs[0])["Fight"]["stone"], 0)
+                    self.assertTrue(json.loads(broken.read_text(encoding="utf-8"))["queue_complete"])
+
     def test_checkpoint_different_device_still_raises(self):
         prior = {
             "identity": ["127.0.0.1:99999", "Official", "0" * 64],

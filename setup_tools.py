@@ -371,7 +371,7 @@ def wait_mumu(mumu=None, timeout=MUMU_WAIT_SECONDS):
             emit_progress("mumu", "正在等待模拟器安装完成")
             last_beat = time.monotonic()
     detail = f" 最近一次查询：{last_error}" if last_error else ""
-    raise TimeoutError("等待 MuMu 安装就绪超时。请检查官方安装窗口，完成安装后再次点击一键托管。" + detail)
+    raise TimeoutError("等待 MuMu 安装就绪超时。请检查官方安装窗口，完成安装后再点重试。" + detail)
 
 
 @contextmanager
@@ -431,7 +431,7 @@ def ensure_instance(mumu):
             if 0 <= age < INSTANCE_RETRY_SECONDS:
                 remaining = int(INSTANCE_RETRY_SECONDS - age) + 1
                 raise RuntimeError(f"MuMu 已收到过创建请求。请先在多开管理器查看进度；"
-                                   f"若仍无实例，约 {remaining} 秒后可再次点击一键托管。")
+                                   f"若仍无实例，约 {remaining} 秒后可再点重试。")
         pending.touch()
         progress("MuMu 尚无安卓实例，正在创建一台…")
         try:
@@ -451,7 +451,7 @@ def ensure_instance(mumu):
         except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
             if pending.exists():
                 pending.touch()
-            raise RuntimeError(f"未能确认 MuMu 创建结果，请检查多开管理器后再试一键托管。{exc}") from exc
+            raise RuntimeError(f"未能确认 MuMu 创建结果，请检查多开管理器后再点重试。{exc}") from exc
         pending.unlink(missing_ok=True)
         # Only configure the sole, explicitly requested new index. Another instance
         # that appeared during setup may belong to an independent user action.

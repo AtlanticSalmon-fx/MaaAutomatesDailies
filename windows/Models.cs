@@ -296,6 +296,7 @@ namespace MaaAutomatesDailies
         public string fight_plan { get; set; }
         public bool use_expiring_medicine { get; set; }
         public bool today_done { get; set; }
+        public bool today_shut_down { get; set; }
         public string today_finished_at { get; set; }
         public string today_warning { get; set; }
         public bool needs_attention { get; set; }
@@ -317,6 +318,12 @@ namespace MaaAutomatesDailies
         internal readonly int ExitCode;
         internal readonly string Reason;
         internal CommandFailed(int code, string reason) : base("退出码 " + code + "。" + reason) { ExitCode = code; Reason = reason; }
+    }
+
+    // Nothing went wrong, but nothing was done either: another run is active, or the stage is closed.
+    internal sealed class NotDone : Exception
+    {
+        internal NotDone(string message) : base(message) { }
     }
 
     // Each command receives its own non-inheritable job handle, held only by the GUI.

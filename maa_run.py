@@ -47,7 +47,15 @@ def emit(message):
     print(message, flush=True)
 
 
-def save_completed(path, identity, completed, queue_complete=False, skipped=None):
+def write_text_synced(path, text):
+    """Reach the disk before the rename, so that a power cut cannot leave an empty file."""
+    with path.open("w", encoding="utf-8") as stream:
+        stream.write(text)
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
+def save_completed(path, identity, completed, queue_complete=False, skipped=None, items_used=False):
     if path:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_name(path.name + ".tmp")
@@ -55,7 +63,9 @@ def save_completed(path, identity, completed, queue_complete=False, skipped=None
                    "queue_complete": queue_complete}
         if skipped:
             payload["skipped"] = dict(skipped)
-        tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        if items_used:
+            payload["items_used"] = True
+        write_text_synced(tmp, json.dumps(payload, ensure_ascii=False))
         os.replace(tmp, path)
 
 
@@ -283,8 +293,25 @@ def run(args, parent_lost=None):
     completed = set()
     skipped = {}
     queue_complete = False
+    # Set once a fight that may spend potions or Originite Prime has started today.
+    items_used = False
+
+    def save(queue_complete=False):
+        save_completed(args.checkpoint, identity, completed, queue_complete=queue_complete, skipped=skipped,
+                       items_used=items_used)
+
+    previous = None
     if not args.check and args.checkpoint and args.checkpoint.exists():
-        previous = json.loads(args.checkpoint.read_text(encoding="utf-8"))
+        try:
+            previous = json.loads(args.checkpoint.read_text(encoding="utf-8"))
+            if not isinstance(previous, dict):
+                raise ValueError("not an object")
+        except ValueError as exc:
+            # Half-written by a power cut. Doing the tasks again is harmless; spending twice is not.
+            emit(f"WARNING Unreadable progress file, starting over without sanity items: {exc}")
+            previous, items_used = None, True
+    if previous is not None:
+        items_used = previous.get("items_used") is True
         prev_identity = previous.get("identity")
         if not isinstance(prev_identity, list) or prev_identity[:2] != identity[:2]:
             raise ValueError("Checkpoint device or profile differs. Use a separate checkpoint.")
@@ -296,7 +323,11 @@ def run(args, parent_lost=None):
             if "Fight" in skipped:
                 skipped.pop("Fight", None)
                 queue_complete = False
-            save_completed(args.checkpoint, identity, completed, queue_complete=queue_complete, skipped=skipped)
+            save(queue_complete)
+    fight = tasks.get("Fight", {})
+    if items_used and (fight.get("medicine") or fight.get("stone")):
+        emit("An earlier attempt may already have used the chosen sanity items; continuing without them.")
+        fight.update(medicine=0, stone=0)
     pending = {name: value for name, value in tasks.items()
                if name == "StartUp" or (name not in completed and name not in skipped)}
     if queue_complete and set(tasks).issubset(completed | set(skipped)):
@@ -491,7 +522,7 @@ def run(args, parent_lost=None):
                 core.stop()
                 started = False
                 completed.update(pending)
-                save_completed(args.checkpoint, identity, completed, queue_complete=True, skipped=skipped)
+                save(queue_complete=True)
                 success = True
                 emit("COMPLETE " + ", ".join(tasks) + " (time limit)")
                 return
@@ -515,6 +546,9 @@ def run(args, parent_lost=None):
                 raise RuntimeError(f"MaaCore error: {info.get('what') or code}")
             if code == 10001:
                 emit(f"START {name}")
+                if name == "Fight" and not items_used and (fight.get("medicine") or fight.get("stone")):
+                    items_used = True
+                    save()
                 active_label = TASK_LABELS.get(name, name)
                 active_index = task_order.get(name, active_index + 1)
                 long_started = time.monotonic() if name in LONG_TASKS else None
@@ -527,7 +561,7 @@ def run(args, parent_lost=None):
                     continue
                 completed.add(name)
                 finished_this_run.add(name)
-                save_completed(args.checkpoint, identity, completed, skipped=skipped)
+                save()
                 emit(f"DONE {name}")
             elif code in (10000, 10004):
                 if name == "Fight" and name not in hard_failed and is_skippable_fight_failure(
@@ -541,7 +575,7 @@ def run(args, parent_lost=None):
                     reason_text = fight_skip_reason(tasks)
                     skipped["Fight"] = reason_text
                     finished_this_run.add("Fight")
-                    save_completed(args.checkpoint, identity, completed, skipped=skipped)
+                    save()
                     emit(f"SKIPPED Fight: {reason_text}")
                     continue
                 failed.add(name)
@@ -580,7 +614,7 @@ def run(args, parent_lost=None):
                         if outcome == "done":
                             completed.add("Fight")
                             skipped.pop("Fight", None)
-                            save_completed(args.checkpoint, identity, completed, skipped=skipped)
+                            save()
                             emit("DONE Fight")
                             emit(f"FALLBACK Fight succeeded on {fb_stage}")
                             fb_succeeded = True
@@ -588,9 +622,9 @@ def run(args, parent_lost=None):
                     if not fb_succeeded:
                         reason_text = fight_skip_reason(tasks, fallback_stages)
                         skipped["Fight"] = reason_text
-                        save_completed(args.checkpoint, identity, completed, skipped=skipped)
+                        save()
                         emit(f"SKIPPED Fight: {reason_text}")
-                save_completed(args.checkpoint, identity, completed, queue_complete=True, skipped=skipped)
+                save(queue_complete=True)
                 success = True
                 emit("COMPLETE " + ", ".join(tasks))
                 return

@@ -6,7 +6,7 @@ from maa_config import CONFIG_FILE, CST, STATE_DIR, current_game_day, load_confi
 import run_history
 
 
-PLAN_LABELS = {"last": "上次作战", "resource": "按星期刷资源本", "1-7": "1-7", "custom": "自定义"}
+PLAN_LABELS = {"last": "上次作战", "resource": "按星期刷资源本", "1-7": "1-7", "stage": "固定关卡", "custom": "自定义"}
 
 
 def collect(state=STATE_DIR, config_path=CONFIG_FILE, now=None):
@@ -34,6 +34,8 @@ def describe(info):
         lines.append("正在运行：" + (active.get("label") or "任务进行中") + "。")
     today = (info.get("days") or [{}])[-1]
     status = today.get("status", "empty")
+    if info.get("running") and status in ("login", "failed"):
+        status = "running"  # An earlier attempt failed; do not suggest a retry while one is active.
     if status == "done":
         lines.append(f"今天的日常已经清完了（{today.get('finished_at') or '时间未知'}）。")
     elif status == "done_partial":

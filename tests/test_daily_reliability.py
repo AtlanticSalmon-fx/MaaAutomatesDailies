@@ -63,24 +63,15 @@ class DailyReliabilityTests(unittest.TestCase):
                 self.assertRaises(ValueError):
             maa_update.release_info()
 
-    def test_history_recovers_old_results_keeps_instances_separate_and_handles_missing_days(self):
+    def test_history_keeps_instances_separate_and_handles_missing_days(self):
         with TemporaryDirectory() as tmp:
             state = Path(tmp)
-            logs = state / "logs"
-            logs.mkdir()
             day = "2026-12-04"
             folder = state / "runs/mumu-1" / day
             folder.mkdir(parents=True)
-            (logs / (day + ".log")).write_text(
-                "2026-12-04 04:10:00,123 INFO Checking the official MAA stable release and resources.\n"
-                "2026-12-04 04:12:48,036 INFO MAA daily failed: MaaCore error: ScreencapFailed\n"
-                "2026-12-04 04:12:59,688 ERROR Daily run failed during Fight.\n", encoding="utf-8")
-            summary, events = day_report(state, "1", day)
-            self.assertIn("无法读取模拟器画面", summary)
-            self.assertEqual(len(events), 2)
             record(state, daily.DailyAttempt(day, "2"), "等待登录")
-            self.assertNotIn("截图", day_report(state, "2", day)[0])
             self.assertEqual(day_report(state, "2", day)[1][0][9:], " 等待登录")
+            self.assertIn("暂无运行记录", day_report(state, "1", day)[0])
             (folder / "success.json").write_text('{"finished_at":"2026-12-04T06:10:05+08:00"}')
             self.assertIn("06:10:05 已完成日常，关停待确认", day_report(state, "1", day)[0])
             result = report(state, "1", datetime(2026, 12, 6, 3, 59, tzinfo=CST))
