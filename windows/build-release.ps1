@@ -36,7 +36,7 @@ $publicFiles = @(
     'daily_tasks.json', 'config.example.json'
 )
 $agentFiles = @(
-    '__init__.py', 'cli.py', 'faq.py', 'guard.py', 'intents.py', 'knowledge.py', 'llm.py', 'session.py', 'stages.py', 'status.py', 'tools.py'
+    '__init__.py', 'cli.py', 'faq.py', 'guard.py', 'intents.py', 'knowledge.py', 'llm.py', 'plan.py', 'session.py', 'stages.py', 'status.py', 'tools.py', 'trace.py'
 )
 
 function Get-VerifiedDownload($name, $url, $sha256) {

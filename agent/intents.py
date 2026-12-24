@@ -24,6 +24,7 @@ HELP = ("我现在会做这几件事：\n"
         "· 领奖励：说“领一下奖励”\n"
         "· 集成战略：说“打5局萨卡兹刷源石锭”，没说的按上次的选择\n"
         "· 生息演算：说“刷2小时生息演算”\n"
+        "· 连着做几件事：说“先领奖励，再刷1-7用完理智”，前一步没做完，后面的不会开始\n"
         "· 查状态：说“今天日常做完了吗”\n"
         "· 停止：说“停”\n"
         "· 使用问题：说“模拟器连不上怎么办”“日志在哪”，我去查说明，查不到会直说\n"
@@ -46,9 +47,10 @@ TIMES = re.compile(NUMBER + r"\s*(?:次|把|遍|轮|回)")
 FIGHT_VERB = re.compile(r"刷|打|肝|跑|搓|作战")
 NO_MEDICINE = re.compile(r"(?:不|别|不要|不用|不能)(?:吃|用|喝)?(?:理智)?药")
 NO_STONE = re.compile(r"(?:不|别|不要|不用|不能)(?:碎|用|吃)?(?:源)?石")
-MEDICINE = re.compile(r"(?:吃|用|喝|嗑)\s*" + NUMBER + r"?\s*(?:瓶|个|支)?\s*(?:理智)?药")
+MEDICINE = re.compile(r"(?:吃|用|喝|嗑|磕)\s*" + NUMBER + r"?\s*(?:瓶|个|支)?\s*(?:理智)?药")
 STONE = re.compile(r"(?:碎|用|吃|砸)\s*" + NUMBER + r"?\s*(?:颗|个|块)?\s*(?:源)?石")
-AWARD = re.compile(r"领(?:取|一下|下|个)?(?:任务)?奖励|领奖|收(?:一下)?邮件|领(?:一下)?邮件")
+AWARD = re.compile(r"领(?:取|一下|下|个)?(?:任务)?奖励|领奖|收(?:一下)?邮件|领(?:一下)?邮件"
+                   r"|奖励(?:先|都|也|给我|帮我)*(?:领|收)(?![了完过]?[吗没么])")  # “把奖励领了”, “奖励先领掉”
 # 集成战略: theme nicknames → MAA theme codes (run_daily.ROGUE_THEMES).
 ROGUE_THEME_WORDS = {"傀影": "Phantom", "猩红孤钻": "Phantom", "水月": "Mizuki", "深蓝之树": "Mizuki",
                      "萨米": "Sami", "银凇": "Sami", "萨卡兹": "Sarkaz", "无终奇语": "Sarkaz",
@@ -273,7 +275,7 @@ def parse(text, recent=None):
         else:
             return None
     if DAILY.search(text):
-        return Reply("一次只做一件事：先说“清日常”，完成后再说“刷" + stage + "”。")
+        return Reply("这句我没完全听懂。要连着做，可以说“先清日常，再刷" + stage + "”。")
     if not (FIGHT_VERB.search(text) or UNTIL_EMPTY.search(text) or TIMES.search(text)
             or len(text) <= len(stage) + 2):
         return None

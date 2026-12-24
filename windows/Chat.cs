@@ -797,6 +797,13 @@ namespace MaaAutomatesDailies
             }
         }
 
+        // How a run asked for in the chat ended: ok, fail, stop or skip (it never started).
+        private void ReportChatRun(string state, string detail)
+        {
+            if (chatProcess == null || chatProcess.HasExited) return;
+            WriteChat(new Dictionary<string, object> { { "type", "result" }, { "state", state }, { "detail", detail ?? "" } });
+        }
+
         private static string ChatString(Dictionary<string, object> message, string key)
         {
             object value;
@@ -808,7 +815,9 @@ namespace MaaAutomatesDailies
             if (args.Length == 0 || args[0] != "run_daily.py") return;
             if (!CanStart)
             {
-                AddChat(false, File.Exists(ConfigPath) ? "现在有别的事在做，等它结束再说一次。" : "还没设置好，先按引导选好模拟器。");
+                string why = File.Exists(ConfigPath) ? "现在有别的事在做，等它结束再说一次。" : "还没设置好，先按引导选好模拟器。";
+                AddChat(false, why);
+                ReportChatRun("skip", why);
                 return;
             }
             string[] rest = args.Skip(1).ToArray();
