@@ -187,6 +187,8 @@ def ensure_game(adb, serial, *, check_only=False, work_dir=None, apk=None):
             raise RuntimeError(f"Android did not confirm the update: {output.strip()[-1000:]}")
     verified = installed_version(adb, serial)
     if verified is None or version_tuple(verified) != version_tuple(latest):
+        # A package kept from first-run setup is out of date: a retry must download a new one.
+        Path(apk).unlink(missing_ok=True)
         raise RuntimeError(f"Installed {verified} but the live server requires {latest}.")
     return dict(result, action="installed" if installed is None else "updated", previous=installed,
                 installed=verified)

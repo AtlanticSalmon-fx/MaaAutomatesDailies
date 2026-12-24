@@ -22,7 +22,8 @@ import winreg
 
 from maa_config import CONFIG_FILE, STATE_DIR
 from game_update import download_latest_apk
-from maa_update import acquire_update_lock, core_version, extract, release_info, release_zip, version_usable
+from maa_update import (acquire_update_lock, core_version, extract, release_info, release_zip, restore_interrupted,
+                        version_usable)
 from mad_progress import emit_progress, emit_setup_row, heartbeat
 
 
@@ -265,6 +266,8 @@ def find_installations(**requested):
     found = {}
     for kind, path in requested.items():
         if path is not None:
+            if kind == "maa":
+                restore_interrupted(path)
             folder = install_folder(path, kind)
             if not folder:
                 files = MAA_FILES if kind == "maa" else MUMU_FILES

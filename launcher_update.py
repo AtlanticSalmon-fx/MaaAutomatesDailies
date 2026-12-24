@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from maa_config import STATE_DIR
-from mirror_manifest import MIRROR_HOST, fetch_verified_manifest, is_trusted_mirror_url
+from mirror_manifest import MIRROR_HOST, fetch_verified_manifest, is_fresh, is_trusted_mirror_url
 
 
 REPOSITORY = "JohnSmith-dink/MaaAutomatesDailies"
@@ -88,6 +88,7 @@ def fetch(url, output, limit, deadline, *, exact_size=None):
 
 
 def newer_asset_from_mirror(current, deadline):
+    """(asset or "current", whether the manifest is recent), or None when the mirror gives no answer."""
     installed = version_tuple(current)
     payload = fetch_verified_manifest(timeout=min(10, remaining(deadline)))
     if not payload or not isinstance(payload.get("launcher"), dict):
@@ -104,17 +105,24 @@ def newer_asset_from_mirror(current, deadline):
     if (not is_trusted_mirror_url(url) or type(size) is not int or not 0 < size <= MAX_INSTALLER
             or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)):
         return None
-    if parsed <= installed:
-        return "current"
-    return version, url, size, digest
+    asset = "current" if parsed <= installed else (version, url, size, digest)
+    return asset, is_fresh(payload)
 
 
 def newer_asset(current, deadline):
-    mirror = newer_asset_from_mirror(current, deadline)
-    if mirror == "current":
-        return None
-    if mirror is not None:
-        return mirror
+    answer = newer_asset_from_mirror(current, deadline)
+    if answer is None:
+        return newer_asset_from_github(current, deadline)
+    asset, fresh = answer
+    if not fresh:
+        try:
+            return newer_asset_from_github(current, deadline)
+        except Exception:
+            pass  # GitHub is out of reach: an old answer from the mirror is still better than none.
+    return None if asset == "current" else asset
+
+
+def newer_asset_from_github(current, deadline):
     installed = version_tuple(current)
     data = io.BytesIO()
     fetch(LATEST_API, data, MAX_METADATA, deadline)
@@ -199,12 +207,15 @@ def check_update(current, deadline):
             if urlsplit(url).netloc.lower() == MIRROR_HOST:
                 urls.append(f"{RELEASES}/download/v{version}/{INSTALLER}")
             last_error = None
-            for candidate_url in urls:
+            for index, candidate_url in enumerate(urls):
                 try:
+                    # A slow source must leave time for the next one.
+                    time_left = remaining(deadline)
+                    source_deadline = deadline if index == len(urls) - 1 else time.monotonic() + time_left * 0.6
                     if check_cache_entry(partial):
                         partial.unlink()
                     with partial.open("xb+") as out:
-                        actual = fetch(candidate_url, out, size, deadline, exact_size=size)
+                        actual = fetch(candidate_url, out, size, source_deadline, exact_size=size)
                         out.seek(0)
                         if actual != digest or out.read(2) != b"MZ":
                             raise ValueError("安装包未通过 SHA-256 或 Windows 文件格式校验。")
