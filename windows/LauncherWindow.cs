@@ -457,6 +457,10 @@ namespace MaaAutomatesDailies
             var card = chatOpen || fromChat ? StartChatTask(title) : null;
             bool ok = daily ? await Execute(title, action, true) : await ExecuteLastRun(action);
             if (card != null && !closing) FinishChatTask(card, ok);
+            // The assistant may be doing a request in steps: it starts the next one only after this.
+            if (fromChat && !closing)
+                ReportChatRun(ok ? "ok" : lastRunStopped ? "stop" : lastRunNotDone ? "skip" : "fail",
+                    ok ? null : lastRunStopped || lastRunNotDone ? lastResult : "详情看首页的状态");
         }
 
         // Settings changes and checks: no progress card, buttons are disabled meanwhile.

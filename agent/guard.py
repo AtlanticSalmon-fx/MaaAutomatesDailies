@@ -30,6 +30,10 @@ def needs_confirmation(medicine, stone):
 
 
 def confirmation_text(stage, times, medicine, stone):
+    return spending_text(stage, times, medicine, stone) + "确定吗？"
+
+
+def spending_text(stage, times, medicine, stone):
     spend = []
     if medicine:
         spend.append(f"最多 {medicine} 瓶理智药")
@@ -39,7 +43,7 @@ def confirmation_text(stage, times, medicine, stone):
     text = f"刷 {stage} {count}，会用掉" + "和".join(spend) + "。"
     if stone:
         text += "源石用掉后无法找回。"
-    return text + "确定吗？"
+    return text
 
 
 @dataclass
