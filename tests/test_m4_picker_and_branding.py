@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from tests import windows_stand_ins  # noqa: F401
+import windows_stand_ins  # noqa: F401
 import setup_tools
 
 ROOT = Path(__file__).resolve().parent.parent
