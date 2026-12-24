@@ -244,10 +244,10 @@ class MirrorManifestVerificationTests(unittest.TestCase):
         self.assertEqual(set(pruned), {"public/dl/mad/v0.14.0/a.exe", "public/dl/mad/v0.15.0/a.exe"})
         self.assertEqual(set(s3.deleted), set(pruned))
 
-        # Missing R2 env vars -> exits 0 gracefully
+        # Missing R2 env vars: the run must turn red, or the mirror goes stale unnoticed.
         clean_env = {k: v for k, v in os.environ.items() if not k.startswith(("R2_", "MAD_MANIFEST_"))}
         with mock.patch.dict(os.environ, clean_env, clear=True):
-            self.assertEqual(sync_mirror.sync_all(), 0)
+            self.assertEqual(sync_mirror.sync_all(), 1)
 
 
 if __name__ == "__main__":
