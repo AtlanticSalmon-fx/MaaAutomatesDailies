@@ -82,7 +82,7 @@ jobs:
           $silent = '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-'
           Run $setup $silent
           Run (Join-Path $app 'MaaAutomatesDailies.exe') '--smoke-test'
-          & (Join-Path $app 'runtime\python.exe') -B (Join-Path $app 'app\run_daily.py') --help
+          & (Join-Path $app 'runtime\python.exe') -B -X utf8 (Join-Path $app 'app\run_daily.py') --help
           if ($LASTEXITCODE -ne 0) { throw 'The installed scripts do not start.' }
           # Again over the existing copy, as an update does, with a file damaged on purpose.
           Set-Content (Join-Path $app 'app\maa_run.py') 'broken'
