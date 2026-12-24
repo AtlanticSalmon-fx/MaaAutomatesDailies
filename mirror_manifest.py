@@ -5,8 +5,10 @@ so the embeddable Windows runtime stays zero-dependency.
 """
 
 import base64
+from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
+from http.client import HTTPException
 import json
 import os
 import re
@@ -16,6 +18,7 @@ from urllib.request import Request, urlopen
 MIRROR_HOST = "mad.kalts.it"
 MANIFEST_URL = f"https://{MIRROR_HOST}/manifest.json"
 MAX_MANIFEST_BYTES = 512 * 1024
+MAX_MANIFEST_AGE = timedelta(hours=48)
 
 # ASN.1 DER DigestInfo prefix for SHA-256 (RFC 8017 Section 9.2)
 SHA256_DIGEST_INFO_PREFIX = bytes.fromhex("3031300d060960864801650304020105000420")
@@ -111,6 +114,15 @@ def verify_manifest_document(doc, *, keys=None):
     return payload
 
 
+def is_fresh(payload, *, now=None):
+    """The mirror syncs several times a day. An old manifest may hide releases, so ask GitHub first then."""
+    try:
+        made = datetime.strptime(payload["generated_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    except (KeyError, TypeError, ValueError):
+        return False
+    return (now or datetime.now(timezone.utc)) - made <= MAX_MANIFEST_AGE
+
+
 def fetch_verified_manifest(*, timeout=10, url=MANIFEST_URL, keys=None):
     """Fetch https://mad.kalts.it/manifest.json and return verified payload, or None on any error."""
     if os.environ.get("MAD_DISABLE_MIRROR") == "1":
@@ -126,7 +138,6 @@ def fetch_verified_manifest(*, timeout=10, url=MANIFEST_URL, keys=None):
             raw = resp.read(MAX_MANIFEST_BYTES + 1)
             if len(raw) > MAX_MANIFEST_BYTES:
                 return None
-        doc = json.loads(raw.decode("utf-8"))
-    except (OSError, ValueError, UnicodeDecodeError):
+        return verify_manifest_document(json.loads(raw.decode("utf-8")), keys=key_map)
+    except (OSError, ValueError, HTTPException, RecursionError):
         return None
-    return verify_manifest_document(doc, keys=key_map)

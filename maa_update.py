@@ -1,7 +1,9 @@
 """Update the Windows MAA installation used for the daily run."""
 
 import argparse
+import contextlib
 from html.parser import HTMLParser
+from http.client import HTTPException
 import csv
 import hashlib
 import io
@@ -22,7 +24,7 @@ from zipfile import ZipFile
 
 from maa_config import STATE_DIR, load_config
 from mad_progress import emit_progress, heartbeat
-from mirror_manifest import fetch_verified_manifest, is_trusted_mirror_url
+from mirror_manifest import fetch_verified_manifest, is_fresh, is_trusted_mirror_url
 
 
 CACHE = STATE_DIR / "downloads"
@@ -52,7 +54,7 @@ def remote(url):
             if exc.code < 500 or attempt == 2:
                 raise
             time.sleep(2 ** attempt)
-        except OSError:
+        except (OSError, HTTPException):
             if attempt == 2:
                 raise
             time.sleep(2 ** attempt)
@@ -70,9 +72,26 @@ class AssetDigest(HTMLParser):
             self.digest = data.get("value")
 
 
+def newest_answer(payload, from_mirror, from_github):
+    """The mirror's answer while its manifest is recent; otherwise GitHub's, or the old one if GitHub fails."""
+    answer = from_mirror(payload) if payload else None
+    if answer is None:
+        return from_github()
+    if is_fresh(payload):
+        return answer
+    try:
+        return from_github()
+    except Exception as exc:
+        print(f"The mirror is out of date and GitHub did not answer ({exc}); using the mirror.", flush=True)
+        return answer
+
+
 def release_info():
-    payload = fetch_verified_manifest()
-    if payload and isinstance(payload.get("maa"), dict):
+    return newest_answer(fetch_verified_manifest(), release_from_mirror, release_from_github)
+
+
+def release_from_mirror(payload):
+    if isinstance(payload.get("maa"), dict):
         m = payload["maa"]
         tag = m.get("tag")
         name = m.get("name")
@@ -91,6 +110,10 @@ def release_info():
                 "size": size,
                 "digest": "sha256:" + sha,
             }
+    return None
+
+
+def release_from_github():
     try:
         release = json.loads(remote(f"{GITHUB}/MaaAssistantArknights/releases/latest"))
     except HTTPError as exc:
@@ -112,19 +135,39 @@ def release_info():
     return tag, asset
 
 
-def official_resources():
-    payload = fetch_verified_manifest()
-    if payload and isinstance(payload.get("maa_resource"), dict):
+def official_patch(install=None):
+    """MAA's task patch. It has a single source, so without it keep the one this MAA already uses."""
+    try:
+        patch = remote(PATCH)
+        if not isinstance(json.loads(patch), dict):
+            raise ValueError("Invalid official task patch")
+        return patch
+    except (OSError, HTTPException, ValueError) as exc:
+        current = next((p for p in patch_files(install) if p.is_file()), None) if install else None
+        if current is None:
+            raise
+        print(f"Keeping the current task patch: {exc}", flush=True)
+        return current.read_bytes()
+
+
+def official_resources(install=None):
+    commit, timestamp = newest_answer(fetch_verified_manifest(), resources_from_mirror, resources_from_github)
+    return commit, timestamp, official_patch(install)
+
+
+def resources_from_mirror(payload):
+    if isinstance(payload.get("maa_resource"), dict):
         res = payload["maa_resource"]
         commit = res.get("commit")
         timestamp = res.get("last_updated")
         if (isinstance(commit, str) and re.fullmatch(r"[0-9a-f]{40}", commit)
                 and isinstance(timestamp, str)
                 and re.fullmatch(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}", timestamp)):
-            patch = remote(PATCH)
-            if not isinstance(json.loads(patch), dict):
-                raise ValueError("Invalid official task patch")
-            return commit, timestamp, patch
+            return commit, timestamp
+    return None
+
+
+def resources_from_github():
     try:
         commit = json.loads(remote(f"{GITHUB}/MaaResource/commits/main"))["sha"]
     except HTTPError as exc:
@@ -140,10 +183,7 @@ def official_resources():
     timestamp = metadata["last_updated"]
     if not re.fullmatch(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}", timestamp):
         raise ValueError(f"Invalid MaaResource timestamp: {timestamp}")
-    patch = remote(PATCH)
-    if not isinstance(json.loads(patch), dict):
-        raise ValueError("Invalid official task patch")
-    return commit, timestamp, patch
+    return commit, timestamp
 
 
 def fetch_file(url, dest, *, step=None, label=None, total_bytes=0):
@@ -204,7 +244,7 @@ def release_zip(asset):
         last_error = None
         for download_url in urls:
             try:
-                with tempfile.TemporaryDirectory(dir=CACHE) as temp:
+                with tempfile.TemporaryDirectory(dir=CACHE, prefix="maa-") as temp:
                     download = Path(temp) / path.name
                     fetch_file(download_url, download,
                                step="maa", label="正在下载 MAA", total_bytes=int(asset.get("size") or 0))
@@ -217,6 +257,10 @@ def release_zip(asset):
                 last_error = exc
         if last_error is not None:
             raise last_error
+        for old in CACHE.glob("MAA-v*-win-x64.zip"):  # About 300 MB each.
+            if old != path:
+                with contextlib.suppress(OSError):
+                    old.unlink()
     return path
 
 
@@ -324,6 +368,37 @@ def apply_resources(stage, work, revision, expected):
         raise ValueError("MaaResource archive did not match the requested revision")
 
 
+def clean_leftovers(folder, *patterns, age=24 * 3600):
+    """Remove work folders of runs that were stopped or lost power. Only our own names, only old ones."""
+    for pattern in patterns:
+        for path in Path(folder).glob(pattern):
+            with contextlib.suppress(OSError):
+                if path.is_dir() and not path.is_symlink() and time.time() - path.stat().st_mtime > age:
+                    shutil.rmtree(path, ignore_errors=True)
+
+
+def rollback_folder(install):
+    return install.parent / f".{install.name}.maa-daily-backup"
+
+
+@contextlib.contextmanager
+def update_lock(install):
+    # File locking releases automatically when a scheduled or interactive runner exits.
+    key = hashlib.sha256(os.path.normcase(str(install)).encode()).hexdigest()[:20]
+    with (Path(tempfile.gettempdir()) / f"maa-daily-update-{key}.lock").open("a+b") as lock:
+        acquire_update_lock(lock)
+        yield
+
+
+def restore_interrupted(install):
+    """Put back an MAA folder that a power cut left renamed in the middle of an update."""
+    install = Path(install)
+    backup = rollback_folder(install) / "installation"
+    if not install.exists() and backup.is_dir():
+        with update_lock(install):
+            restore_if_needed(install, backup)
+
+
 def restore_if_needed(live, backup):
     if not live.exists() and backup.is_dir():
         print(f"Restoring interrupted MAA update: {live}", flush=True)
@@ -370,15 +445,14 @@ def ensure_maa(install=None, *, check_only=False):
     install = load_config().maa_dir if install is None else Path(install).resolve()
     if install == install.parent:
         raise ValueError("Expected a MAA installation directory")
-    rollback = install.parent / f".{install.name}.maa-daily-backup"
+    rollback = rollback_folder(install)
     previous = rollback / "installation"
     previous_resources = rollback / "resource"
-    # File locking releases automatically when a scheduled or interactive runner exits.
-    key = hashlib.sha256(os.path.normcase(str(install)).encode()).hexdigest()[:20]
-    lock_path = Path(tempfile.gettempdir()) / f"maa-daily-update-{key}.lock"
-    with lock_path.open("a+b") as lock:
-        acquire_update_lock(lock)
+    with update_lock(install):
         if not check_only:
+            clean_leftovers(install.parent, ".maa-daily-stage-*", ".maa-setup-*")
+            clean_leftovers(CACHE, "maa-*", "tmp*", "arknights-*")
+            clean_leftovers(CACHE / "mumu", ".mumu-setup-*")
             restore_if_needed(install, previous)
             restore_if_needed(install / "resource", previous_resources)
         if not (install / "MAA.exe").is_file():
@@ -386,7 +460,7 @@ def ensure_maa(install=None, *, check_only=False):
         emit_progress("maa", "正在检查 MAA 版本")
         installed = core_version(install)
         stable, asset = release_info()
-        revision, expected_resource, patch = official_resources()
+        revision, expected_resource, patch = official_resources(install)
         local_resource = resource_version(install / "resource")
         version_match = re.fullmatch(VERSION_PATTERN + r"(-[\w.-]+)?", installed)
         if not version_match:
@@ -421,6 +495,9 @@ def ensure_maa(install=None, *, check_only=False):
                 shutil.copytree(install / "resource", stage / "resource")
             if upgrade or refresh:
                 apply_resources(stage / "resource", work, revision, expected_resource)
+            if upgrade and resource_version(stage / "resource") < local_resource:
+                # Both the new package and the mirror are behind what is installed.
+                shutil.copytree(install / "resource", stage / "resource", dirs_exist_ok=True)
             save_patch(stage, patch)
             with heartbeat("maa", "正在校验 MAA 资源"):
                 validate_resources(stage if upgrade else install, stage if upgrade or refresh else install,

@@ -69,6 +69,28 @@ jobs:
         shell: powershell
         run: .\windows\build-release.ps1
 
+      - name: Install, start and uninstall it
+        shell: pwsh
+        run: |
+          function Run($file, $arguments) {
+            $p = Start-Process -FilePath $file -ArgumentList $arguments -PassThru
+            if (-not $p.WaitForExit(120000)) { $p.Kill(); throw "$file did not finish" }
+            if ($p.ExitCode -ne 0) { throw "$file exited $($p.ExitCode)" }
+          }
+          $setup = (Get-Item dist/MaaAutomatesDailies-windows-x64.exe).FullName
+          $app = Join-Path $env:LOCALAPPDATA 'Programs\MaaAutomatesDailies'
+          $silent = '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-'
+          Run $setup $silent
+          Run (Join-Path $app 'MaaAutomatesDailies.exe') '--smoke-test'
+          & (Join-Path $app 'runtime\python.exe') -B (Join-Path $app 'app\run_daily.py') --help
+          if ($LASTEXITCODE -ne 0) { throw 'The installed scripts do not start.' }
+          # Again over the existing copy, as an update does, with a file damaged on purpose.
+          Set-Content (Join-Path $app 'app\maa_run.py') 'broken'
+          Run $setup $silent
+          if ((Get-Item (Join-Path $app 'app\maa_run.py')).Length -lt 1000) { throw 'Reinstalling did not repair the app.' }
+          Run (Join-Path $app 'unins000.exe') $silent
+          if (Test-Path (Join-Path $app 'MaaAutomatesDailies.exe')) { throw 'Uninstalling left the app behind.' }
+
       - name: Keep the unsigned installer for a few days
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

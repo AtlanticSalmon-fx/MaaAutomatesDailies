@@ -12,6 +12,10 @@ import maa_update
 import mirror_manifest
 
 
+def now_utc():
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
 def _make_test_rsa_key():
     # Two deterministic 1024-bit primes (product is 2048-bit) for fast pure-Python test signing.
     def is_probable_prime(n):
@@ -98,6 +102,7 @@ class MirrorManifestVerificationTests(unittest.TestCase):
 
     def test_launcher_update_prefers_verified_mirror_and_skips_github(self):
         payload = {
+            "generated_at": now_utc(),
             "launcher": {
                 "version": "0.17.0",
                 "installer_url": "https://mad.kalts.it/dl/mad/v0.17.0/MaaAutomatesDailies-windows-x64.exe",
@@ -119,6 +124,7 @@ class MirrorManifestVerificationTests(unittest.TestCase):
 
     def test_maa_update_prefers_verified_mirror_with_github_fallback(self):
         payload = {
+            "generated_at": now_utc(),
             "maa": {
                 "tag": "v5.11.0",
                 "name": "MAA-v5.11.0-win-x64.zip",
@@ -153,6 +159,7 @@ class MirrorManifestVerificationTests(unittest.TestCase):
             zip_sha = hashlib.sha256(zip_bytes).hexdigest()
 
             payload = {
+                "generated_at": now_utc(),
                 "maa_resource": {
                     "commit": commit,
                     "last_updated": expected_ts,
