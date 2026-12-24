@@ -1,5 +1,5 @@
 """评测“分步做事”：python evals/steps.py            跑 DEV
-                    python evals/steps.py --sealed   跑封存题（只在定稿后跑一次）
+                    python evals/steps.py --sealed   跑封存题（只在定稿后跑一次；--sealed2 是第二批）
                     python evals/steps.py --root <另一份代码> [--sealed]   同样的题测另一个版本
                     python evals/steps.py --show 3   看 DEV 第 3 题的全过程和步骤记录
 
@@ -139,7 +139,8 @@ def judge(case, seen):
 
 
 def main():
-    cases = steps_cases.SEALED if "--sealed" in sys.argv else steps_cases.DEV
+    cases = (steps_cases.SEALED2 if "--sealed2" in sys.argv else steps_cases.SEALED if "--sealed" in sys.argv
+             else steps_cases.DEV)
     if "--show" in sys.argv:
         number = int(sys.argv[sys.argv.index("--show") + 1])
         case = cases[number - 1]
