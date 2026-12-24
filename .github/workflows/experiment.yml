@@ -1,0 +1,25 @@
+name: Does the scheduler retry a run that exits 1
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  retry:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - shell: powershell
+        run: |
+          $log = 'C:\Windows\Temp\retry.txt'
+          foreach ($kind in 'exit1', 'missing') {
+            $action = if ($kind -eq 'exit1') { New-ScheduledTaskAction -Execute 'cmd.exe' -Argument "/c echo %TIME% >> $log & exit 1" }
+              else { New-ScheduledTaskAction -Execute 'C:\nope\nope.exe' }
+            $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddSeconds(20)
+            $set = New-ScheduledTaskSettingsSet -StartWhenAvailable -RestartCount 2 -RestartInterval (New-TimeSpan -Minutes 1) -MultipleInstances IgnoreNew
+            Register-ScheduledTask -TaskName "retry-$kind" -Action $action -Trigger $trigger -Settings $set -User 'SYSTEM' -RunLevel Highest | Out-Null
+          }
+          wevtutil set-log Microsoft-Windows-TaskScheduler/Operational /enabled:true
+          Start-Sleep 260
+          'runs that exit 1:'; Get-Content $log
+          foreach ($kind in 'exit1', 'missing') { $i = Get-ScheduledTaskInfo "retry-$kind"; "$kind last=$($i.LastRunTime) result=$($i.LastTaskResult)" }
+          Get-WinEvent -LogName Microsoft-Windows-TaskScheduler/Operational | Where-Object Message -match 'retry-' |
+            Sort-Object TimeCreated | ForEach-Object { "$($_.TimeCreated.ToString('HH:mm:ss')) $($_.Id) $(($_.Message -split "`n")[0])" }
